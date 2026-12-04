@@ -12,6 +12,10 @@
 
 ## Agent skills
 
+### 文献分级筛选
+
+按研究问题宽召回、从快照继续筛选或交付 Tier 清单时，使用源码仓库内的 [litsearch-workflow](.agents/skills/litsearch-workflow/SKILL.md)。
+
 ### Issue tracker
 
 创建、读取或更新 issue/spec 时，使用 `.scratch/<feature-slug>/` 下的本地 Markdown；规则见 [issue tracker 配置](docs/agents/issue-tracker.md)。
