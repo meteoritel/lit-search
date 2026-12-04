@@ -102,6 +102,8 @@ CLI `--explain` 的 output.directory 为解析后的绝对默认输出目录，o
 | --merge-policy title/doi | 默认 title；doi 使用保守合并策略 |
 | --strict-filters / --no-strict-filters | 严格模式在联网前拒绝忽略或覆盖条件 |
 | --explain | JSON 解释生效计划、各源查询数与筛选能力，不联网、不写文件 |
+| --save-snapshot PATH | 保存合并后的候选快照 |
+| --from-json PATH | 读取候选快照或已有检索结果，使用离线筛选与视图 |
 | --title VALUE | Markdown 标题与默认文件名片段 |
 | --output PATH | 主输出，后缀为 .md/.csv/.json |
 | --doi-list PATH | 覆盖 DOI 列表路径（不能传空串） |
@@ -197,6 +199,42 @@ Crossref 的机构、OA、OpenAlex 作者 ID、OpenAlex 原始 filter 及非 Cro
 Europe PMC 无需 API key，年份、OA、作者姓名和 ISSN 在远端执行；被引数和语言在本地处理并产出 `provider_warning`。机构、类型筛选、OpenAlex 作者 ID/原始 filter 及 `relevance` 之外的 `fetch_sort` 不受支持，普通模式诊断后忽略，严格模式联网前拒绝。
 
 各来源的覆盖范围和元数据完整性各异。远端全文或关键词命中可能在本地标题/摘要中找不到对应词，且语言字段可能缺失；这些条件会影响后置过滤的保留结果。
+
+## 保存候选与离线筛选
+
+```shell
+litsearch "marine protist" --source crossref --limit 100 --explain
+litsearch "marine protist" --source crossref --limit 100 --save-snapshot candidates.json
+litsearch --from-json candidates.json --require "protist,ciliate" --local-type article
+litsearch --from-json candidates.json --require "protist,ciliate" --local-type article --view digest --page-size 10
+litsearch --from-json candidates.json --require "protist,ciliate" --local-type article --view details --id r1
+```
+
+`--save-snapshot PATH` 写入指定的 UTF-8 JSON 文件，stdout 输出成功路径。快照保留从各来源窗口获取并完成身份合并的候选，以及生效计划、查询执行信息、合并统计和诊断。候选集合取自摘要补齐、主题过滤、排序和展示截断之前。调整来源、远端条件、候选窗口或合并策略时重新抓取。已有文件可用 `--overwrite` 原子替换。
+
+`--from-json PATH` 从快照或 schema v1 检索结果读取候选。该模式独立于配置、预设和凭据，直接输出 JSON 视图。本轮只应用显式指定的 `--require`、`--exclude`、分面及 `--max-results`；`--concept` 默认继承文件保存的概念组，`--sort` 默认为 citations。排序在通过筛选的整个集合上完成，每页读取其中一段。远端选项如 `--source`、`--limit`、`--type`、`--fetch-sort` 和 `--merge-policy` 在离线模式属于用法错误。
+
+| 选项 | 离线用途 |
+|---|---|
+| `--local-type VALUE` / `--local-journal VALUE` | 各分面内可重复指定，任一值命中即可。类型与期刊同时出现时，两者均需满足。按 Unicode NFKC、大小写及空白归一化后的精确值比较，`@unknown` 选择缺失值 |
+| `--ancillary any/only/exclude` | 保留全部、只保留附属条目或排除附属条目，默认 `any` |
+| `--view manifest/digest/details` | 选择 JSON 视图，默认 `manifest` |
+| `--id REC_ID` | 与 `--view details` 使用，可重复，按给出的 ID 顺序读取 |
+| `--page-size N` / `--cursor TOKEN` | 设置 Digest 或详情的页大小，或从 `next_cursor` 继续读取 |
+
+输出上限以 UTF-8 字节计入 JSON 包装和结尾换行。续页时保留文件、筛选规则、排序与详情 ID 列表，并将上页的 `next_cursor` 传给 `--cursor`。值为 `null` 表示已经读完。
+
+| 视图 | 输出上限 | 内容 |
+|---|---|---|
+| Manifest | 8 KiB | 抓取、合并、筛选及展示计数，分面、缺摘要和诊断概况 |
+| Digest | 20 条且 16 KiB | 按排序展示题录、命中组、可用的分数、摘要状态和附属条目标记 |
+| 详情 | 8 条且 24 KiB | 按 ID 返回题录、摘要、摘要来源与排名证据，也可查看被筛除的候选 |
+
+Manifest 的类型、期刊、年份及概念覆盖基于通过 require、尚未截断的集合。缺摘要且未通过 require 的计数以通过分面及排除规则的候选为范围。`abstract_by_source` 以快照中 `sources` 包含该来源的候选为分母，多源记录可计入多个来源。高基数分面汇总前 8 项、未知和其余项，主题组计数展示前 20 组及总组数。
+
+视图中的 `rec_id` 在同一快照内稳定。过长题录字段在 `truncated_fields` 中列出；摘要分段用 `abstract_start`、`abstract_end` 和 `abstract_length` 表示字符位置，按位置拼接 `abstract` 即得全文。
+
+从 schema v1 检索结果重筛时，候选以文件的 `results` 为准。`coverage` 给出原始 `filter_stats`、截断量和逐查询排名证据可用性。逐查询排名证据缺失时，用显式概念组和 `--sort bm25` 进行主题排序，或选择 citations、year、relevance。读取失败、JSON 格式错误和不适用的选项都返回退出码 2。
 
 ## 输出与错误
 

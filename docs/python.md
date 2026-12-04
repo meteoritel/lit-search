@@ -34,6 +34,36 @@ payload = result.to_dict()
 
 需要配置文件发现时显式调用 `load_config(Path(...))`。离线预检可调用 `client.explain(plan)`，返回独立副本，其中 `compiled_queries` 给出逐来源查询、`sources[]` 包含各源 `query_count` 与 `filter_execution`。`explain` 保留全部诊断供检查，严格模式下 `strict_filters` 的拒绝在 `search()` 联网前执行。
 
+## 快照与离线筛选
+
+`SearchClient.capture(QueryPlan) -> Snapshot` 使用与 `search()` 相同的计划校验、来源能力检查、查询窗口和身份合并。它返回补摘要、主题过滤、排序和展示截断之前的合并候选。调用方可用 `snapshot.to_dict()` 序列化。
+
+```python
+import json
+from pathlib import Path
+
+from litsearch import ScreeningRules, Snapshot
+
+snapshot = Snapshot.from_dict(json.loads(Path("candidates.json").read_text(encoding="utf-8")))
+result = snapshot.screen(ScreeningRules(
+    require=[["title:protist", "abstract:ciliate"]],
+    work_types=["article"],
+    sort="bm25",
+))
+manifest = result.manifest()
+page = result.digest(page_size=10)
+if page["records"]:
+    detail_page = result.details([page["records"][0]["rec_id"]])
+if page["next_cursor"]:
+    second_page = result.digest(page_size=10, cursor=page["next_cursor"])
+```
+
+- `Snapshot.from_dict` 接收快照格式 `snapshot_schema_version: 1` 和检索结果 `schema_version: 1`，结构或版本错误抛 `UsageError`。快照的 `snapshot_id` 标识集合，`content_version` 校验所保存的内容，`parent_snapshot_id` 表示派生来源。
+- `snapshot.records` 提供完整候选，每项是含 `rec_id` 和 `record` 的 `Candidate`。将快照及其记录作为本轮操作的只读输入，以保持 ID、排序和续页一致。
+- `ScreeningRules` 接收 `require`、`exclude`、`concepts`、`sort`、`max_results`、`work_types`、`journals` 和 `ancillary`。默认使用保存的概念组，显式 `concepts=[]` 清空它们；排序回退到 require，其次从快照的原始检索词提取。旧结果支持保存的或显式指定的概念组，来源查询仅用于追溯。
+- `result.records` 提供当前排序及展示截断后的候选。`result.details(ids)` 可访问完整快照的指定 ID；对通过筛选的记录，展示截断前计算的排序分同样可用。也可直接调用 `snapshot.details(ids, rules=...)`。
+- 三种视图返回可直接序列化的字典。Digest 与详情返回 `records` 及 `next_cursor`，续页绑定快照内容与当前规则；详情还绑定 ID 顺序。CLI 使用 `json.dumps(view, ensure_ascii=False, separators=(",", ":")) + "\n"` 输出以满足字节上限。摘要偏移为 Python 字符串索引，`matched_groups` 为从 1 开始的排序词组编号，最多显示前 64 项，`matched_group_count` 给出完整命中数。有效主题组缺失时，`concept_coverage` 为 `null`。[上限与统计口径](usage.md#保存候选与离线筛选)
+
 ## 摘要补齐
 
 `QueryPlan.enrich_abstracts` 为非负整数，默认 `0`。启用后在身份合并之后、`require`/`exclude` 之前，对缺少摘要且有 DOI 的候选向 Europe PMC core 补空摘要（仅接受同 DOI、只填空值、`abstract_source` 设为 `europepmc`，不增加检索投票）。
