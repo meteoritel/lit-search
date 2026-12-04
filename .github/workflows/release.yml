@@ -63,6 +63,5 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cd release
-          sha256sum --check SHA256SUMS
           gh release create "$RELEASE_TAG" ./* --verify-tag --generate-notes --title "litsearch $RELEASE_TAG" --draft
           gh release edit "$RELEASE_TAG" --draft=false

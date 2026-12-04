@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -128,12 +127,6 @@ def build_release() -> None:
         check_portable(archive, version)
         for distribution in distributions:
             shutil.copyfile(distribution, staging / distribution.name)
-        checksums = []
-        for artifact in sorted(staging.iterdir()):
-            with artifact.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            checksums.append(f"{digest}  {artifact.name}\n")
-        (staging / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8", newline="\n")
 
         output = ROOT / "dist/release"
         if not output.resolve().is_relative_to(ROOT):

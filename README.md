@@ -8,7 +8,7 @@ Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/meteoritel/lit-search/releases) 下载发布产物，无需克隆仓库。Release 提供 Windows x64 便携 ZIP、wheel、sdist 和 `SHA256SUMS`。
+从 [GitHub Releases](https://github.com/meteoritel/lit-search/releases) 下载发布产物，无需克隆仓库。Release 提供 Windows x64 便携 ZIP、wheel 和 sdist。
 
 ### Windows x64 便携版（推荐）
 
