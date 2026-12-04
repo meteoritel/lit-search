@@ -20,3 +20,4 @@ output/
 .ruff_cache/
 .mypy_cache/
 /temp/
+/.scratch/
