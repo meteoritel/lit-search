@@ -62,6 +62,7 @@ if page["next_cursor"]:
 - `snapshot.records` 提供完整候选，每项是含 `rec_id` 和 `record` 的 `Candidate`。将快照及其记录作为本轮操作的只读输入，以保持 ID、排序和续页一致。
 - `ScreeningRules` 接收 `require`、`exclude`、`concepts`、`sort`、`max_results`、`work_types`、`journals` 和 `ancillary`。默认使用保存的概念组，显式 `concepts=[]` 清空它们；排序回退到 require，其次从快照的原始检索词提取。旧结果支持保存的或显式指定的概念组，来源查询仅用于追溯。
 - `result.records` 提供当前排序及展示截断后的候选。`result.details(ids)` 可访问完整快照的指定 ID；对通过筛选的记录，展示截断前计算的排序分同样可用。也可直接调用 `snapshot.details(ids, rules=...)`。
+- `result.digest(bucket="B")` 读取通过分面和排除规则的 B 桶，A 和 C 桶采用相同入口。分页参数沿用普通 Digest，续页绑定桶。桶内排序基于通过分面和排除规则的整个集合，应用于 `require` 和 `max_results` 之前。
 - 三种视图返回可直接序列化的字典。Digest 与详情返回 `records` 及 `next_cursor`，续页绑定快照内容与当前规则；详情还绑定 ID 顺序。CLI 使用 `json.dumps(view, ensure_ascii=False, separators=(",", ":")) + "\n"` 输出以满足字节上限。摘要偏移为 Python 字符串索引，`matched_groups` 为从 1 开始的排序词组编号，最多显示前 64 项，`matched_group_count` 给出完整命中数。有效主题组缺失时，`concept_coverage` 为 `null`。[上限与统计口径](usage.md#保存候选与离线筛选)
 
 ## 摘要补齐
@@ -76,6 +77,10 @@ if page["next_cursor"]:
   - `not_found`：已查询或命中负缓存后仍无摘要的候选数。
   - `budget_skipped`：因预算耗尽而跳过的候选数。
   - 已有摘要或无 DOI 的记录不进入上述计数；预算为 `0` 时跳过该阶段。
+
+`SearchClient.enrich_snapshot(snapshot, rec_ids, *, budget=None, rules=None) -> Snapshot` 为所选的缺摘要 B 桶候选查询 Europe PMC。`rec_ids` 按列表顺序消费新 DOI 预算，默认上限为 ID 数。`budget=0` 可用已有缓存填充候选。同一 DOI 的多个候选共享查询结果，只有选中的空摘要会填入。`rules` 采用与 `snapshot.screen()` 相同的主题组、分面及排除规则。`require` 用于主题组回退。通过 `derived.screen(rules)` 基于新摘要重跑过滤。
+
+派生快照以新的 `snapshot_id` 与 `content_version` 交付，`parent_snapshot_id` 指向输入快照。序列化的可选 `abstract_cache` 保存规范化 DOI 到摘要文本或 `null` 的映射。缓存键缺失表示该 DOI 尚未查询。后续调用从派生快照继承这些结果。网络失败抛出 `NetworkError`，输入快照可用于重试。输入来自旧结果时，`legacy_coverage` 继续保留其覆盖范围。
 
 ## Transport 与测试
 

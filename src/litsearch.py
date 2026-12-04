@@ -369,6 +369,7 @@ class Snapshot:
     parent_snapshot_id: str | None = None
     legacy_coverage: dict[str, Any] | None = None
     generated: str = field(default_factory=lambda: _dt.date.today().isoformat())
+    abstract_cache: dict[str, str | None] = field(default_factory=dict)
     _content_version: str | None = field(default=None, init=False, repr=False)
 
     @classmethod
@@ -399,6 +400,8 @@ class Snapshot:
             "legacy_coverage": self.legacy_coverage,
             "records": [{"rec_id": item.rec_id, **asdict(item.record)} for item in self.records],
         }
+        if self.abstract_cache:
+            payload["abstract_cache"] = dict(self.abstract_cache)
         self._content_version = _payload_hash(payload)
         return {**payload, "content_version": self._content_version}
 
@@ -829,19 +832,20 @@ def _group_indices(groups: list[list[str]], matches_term: Callable[[str], bool])
 
 
 def _theme_filter(records: list[Record], require_groups: list[list[str]],
-                  exclude_terms: list[str]) -> tuple[list[Record], FilterStats, int, int]:
+                  exclude_terms: list[str]) -> tuple[list[Record], FilterStats, int, int, list[Record]]:
     stats = FilterStats(before=len(records), per_group=[0] * len(require_groups))
     if not require_groups and not exclude_terms:
         stats.passed_exclude = stats.after = len(records)
-        return list(records), stats, sum(not r.abstract for r in records), 0
+        return list(records), stats, sum(not r.abstract for r in records), 0, records
     passed = []
+    passed_exclude = []
     missing = missing_failed = 0
     for record in records:
         text = _text_fields(record)
         if any(_field_hits(term, text) for term in exclude_terms):
             stats.excluded += 1
             continue
-        stats.passed_exclude += 1
+        passed_exclude.append(record)
         missing += not record.abstract
         groups = _group_indices(require_groups, lambda term: _field_hits(term, text))
         for index in groups:
@@ -851,13 +855,14 @@ def _theme_filter(records: list[Record], require_groups: list[list[str]],
         else:
             missing_failed += not record.abstract
     stats.after = len(passed)
-    return passed, stats, missing, missing_failed
+    stats.passed_exclude = len(passed_exclude)
+    return passed, stats, missing, missing_failed, passed_exclude
 
 
 def apply_filters(records: list[Record], require_groups: list[list[str]],
                   exclude_terms: list[str]) -> tuple[list[Record], FilterStats]:
     """在排除规则后的同一集合上计算各 require 组的独立保留量。"""
-    filtered, stats, _, _ = _theme_filter(records, require_groups, exclude_terms)
+    filtered, stats, _, _, _ = _theme_filter(records, require_groups, exclude_terms)
     return filtered, stats
 
 
@@ -1730,29 +1735,27 @@ class SearchClient:
                 raise NetworkError("europepmc: 摘要分页响应缺少新的 nextCursorMark")
             cursor = next_cursor
 
-    def _enrich(self, records: list[Record], budget: int) -> EnrichmentStats:
+    def _enrich(self, records: list[Record], budget: int, cache: dict[str, str | None]) -> EnrichmentStats:
         stats = EnrichmentStats()
-        if not budget:
-            return stats
         eligible: list[tuple[Record, str]] = []
         for record in records:
             doi = norm_doi(record.doi)
             if not record.abstract and doi:
                 eligible.append((record, doi))
-        cached = set(self._abstract_cache)
+        cached = set(cache)
         uncached = list(dict.fromkeys(doi for _, doi in eligible if doi not in cached))[:budget]
         for offset in range(0, len(uncached), ABSTRACT_BATCH_SIZE):
             batch = uncached[offset:offset + ABSTRACT_BATCH_SIZE]
-            self._abstract_cache.update(self._fetch_abstracts(batch))
+            cache.update(self._fetch_abstracts(batch))
             stats.requested += len(batch)
         for record, doi in eligible:
-            if doi not in self._abstract_cache:
+            if doi not in cache:
                 stats.budget_skipped += 1
                 continue
             if doi in cached:
                 stats.cache_hits += 1
             cached.add(doi)
-            abstract = self._abstract_cache[doi]
+            abstract = cache[doi]
             if abstract:
                 record.abstract = abstract
                 record.abstract_source = "europepmc"
@@ -1760,6 +1763,36 @@ class SearchClient:
             else:
                 stats.not_found += 1
         return stats
+
+    def enrich_snapshot(self, snapshot: Snapshot, rec_ids: list[str], *, budget: int | None = None,
+                        rules: ScreeningRules | None = None) -> Snapshot:
+        """为选中的复核候选补摘要，返回继承候选 ID 与 DOI 查询状态的快照。"""
+        selected = _select_candidates(snapshot, rec_ids)
+        if budget is None:
+            budget = len(selected)
+        if not _json_count(budget):
+            raise UsageError("摘要补齐预算必须是非负整数")
+        rules, plan = _screening_plan(snapshot, rules if rules is not None else ScreeningRules())
+        groups = _ranking_groups(plan)
+        group_count = len(groups) if _usable_groups(groups) else 0
+        cache = dict(snapshot.abstract_cache)
+        targets = {}
+        for item in selected:
+            record = item.record
+            if record.abstract or not norm_doi(record.doi) or not _passes_facets(record, rules):
+                continue
+            # 缺摘要时，现有的排除命中只能来自标题。摘要规则留给下一次筛选。
+            if rules.exclude:
+                texts = _text_fields(record)
+                if any(_field_hits(term, texts) for term in rules.exclude):
+                    continue
+            matched = _concept_indices(record, groups) if group_count else []
+            if _review_bucket(record, len(matched), group_count)[0] == "B":
+                targets[item.rec_id] = replace(record)
+        self._enrich(list(targets.values()), budget, cache)
+        records = [Candidate(item.rec_id, targets.get(item.rec_id, item.record)) for item in snapshot.records]
+        return replace(snapshot, records=records, snapshot_id=uuid4().hex,
+                       parent_snapshot_id=snapshot.snapshot_id, abstract_cache=cache)
 
     def explain(self, plan: QueryPlan) -> dict[str, Any]:
         plan = validate_plan(plan)
@@ -1839,7 +1872,8 @@ class SearchClient:
     def search(self, plan: QueryPlan) -> SearchResult:
         plan = validate_plan(plan)
         merged, stats, executions, diagnostics = self._collect(plan)
-        enrichment = self._enrich(merged, plan.enrich_abstracts)
+        enrichment = (self._enrich(merged, plan.enrich_abstracts, self._abstract_cache)
+                      if plan.enrich_abstracts else EnrichmentStats())
         if enrichment.not_found:
             diagnostics.append(Diagnostic("abstract_not_found",
                 f"europepmc: {enrichment.not_found} 条候选未找到可用摘要", source="europepmc"))
@@ -2653,6 +2687,7 @@ def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
         raise UsageError("输入 JSON 含无效数据") from exc
     plan = None
     parent = None
+    cache: dict[str, str | None] = {}
     if native:
         snapshot_id = payload.get("snapshot_id")
         parent = payload.get("parent_snapshot_id")
@@ -2662,6 +2697,14 @@ def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
             raise UsageError("父快照身份无效")
         if payload.get("content_version") != raw_version:
             raise UsageError("快照内容版本与文件内容不一致")
+        raw_cache = payload.get("abstract_cache", {})
+        if not isinstance(raw_cache, dict) or any(
+            not isinstance(doi, str) or not doi or doi != doi.strip().lower()
+            or (abstract is not None and (not isinstance(abstract, str) or not abstract.strip()))
+            for doi, abstract in raw_cache.items()
+        ):
+            raise UsageError("快照 abstract_cache 含无效 DOI 或摘要")
+        cache = dict(raw_cache)
         original = payload.get("legacy_coverage")
         legacy = _legacy_coverage(original.get("filters"), original.get("filter_stats"),
                                   original.get("truncated")) if isinstance(original, dict) else None
@@ -2685,7 +2728,7 @@ def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
             raise UsageError(f"快照候选 {index} 的 rec_id 无效或重复")
         seen.add(rec_id)
         entries.append(Candidate(rec_id, record))
-    snapshot = Snapshot(entries, snapshot_id, plan, queries, merge, diagnostics, parent, legacy, generated)
+    snapshot = Snapshot(entries, snapshot_id, plan, queries, merge, diagnostics, parent, legacy, generated, cache)
     if native:
         snapshot._content_version = raw_version
     return snapshot
@@ -2698,6 +2741,16 @@ def _read_snapshot(path: Path) -> Snapshot:
     except (OSError, ValueError, RecursionError) as exc:
         raise UsageError(f"无法读取候选 JSON {path}：{exc}") from exc
     return Snapshot.from_dict(payload)
+
+
+def _select_candidates(snapshot: Snapshot, rec_ids: list[str]) -> list[Candidate]:
+    if not _strings(rec_ids) or not rec_ids or len(set(rec_ids)) != len(rec_ids):
+        raise UsageError("需要一个或多个互不重复的记录 ID")
+    candidates = {item.rec_id: item for item in snapshot.records}
+    for rec_id in rec_ids:
+        if rec_id not in candidates:
+            raise UsageError(f"快照中没有记录 ID {rec_id!r}")
+    return [candidates[rec_id] for rec_id in rec_ids]
 
 
 def _validate_term_groups(groups: Any, name: str) -> None:
@@ -2734,7 +2787,36 @@ def _concept_indices(record: Record, groups: list[list[str]]) -> list[int]:
     return _group_indices(groups, matches_term)
 
 
-def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules) -> ScreeningResult:
+REVIEW_BUCKETS = ("A", "B", "C")
+
+
+def _review_bucket(record: Record, matched_count: int, group_count: int) -> tuple[str, list[str]]:
+    if _is_ancillary(record):
+        return "C", ["ancillary"]
+    if group_count and matched_count == group_count and record.abstract:
+        return "A", ["all_groups_matched", "abstract_available"]
+    reasons = []
+    if matched_count:
+        reasons.append("group_matched")
+    if len({(hit["source"], hit["query"]) for hit in record.retrieval_hits}) >= 2:
+        reasons.append("multiple_retrieval_lists")
+    if any(hit["rank"] <= 10 for hit in record.retrieval_hits):
+        reasons.append("top_10")
+    return ("B", reasons) if reasons else ("C", ["no_priority_signal"])
+
+
+def _abstract_status(record: Record, cache: dict[str, str | None]) -> str:
+    if record.abstract:
+        return "available"
+    doi = norm_doi(record.doi)
+    if doi is None:
+        return "no_doi"
+    if doi not in cache:
+        return "pending"
+    return "cached" if cache[doi] else "not_found"
+
+
+def _screening_plan(snapshot: Snapshot, rules: ScreeningRules) -> tuple[ScreeningRules, QueryPlan]:
     _validate_term_groups(rules.require, "require")
     if not _strings(rules.exclude):
         raise UsageError("exclude 必须是字符串数组")
@@ -2762,15 +2844,23 @@ def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules) -> ScreeningResu
     )]
     rules = replace(rules, concepts=concepts, work_types=facets["work_types"], journals=facets["journals"],
                     require=[list(group) for group in rules.require], exclude=list(rules.exclude))
+    return rules, QueryPlan(snapshot.plan.queries if snapshot.plan else [], [],
+                            require=rules.require, exclude=rules.exclude, concepts=concepts,
+                            sort=rules.sort, max_results=rules.max_results)
+
+
+def _usable_groups(groups: list[list[str]]) -> bool:
+    return any(_compile_term(_split_field_term(term)[1]) for group in groups for term in group)
+
+
+def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules) -> ScreeningResult:
+    rules, plan = _screening_plan(snapshot, rules)
     ranks_available = bool(snapshot.records) and all(item.record.retrieval_hits for item in snapshot.records)
     if rules.sort in ("rrf", "hybrid") and snapshot.records and not ranks_available:
         raise UsageError("逐查询排名证据不完整，请选 --sort bm25 或 citations/year/relevance")
-    plan = QueryPlan(snapshot.plan.queries if snapshot.plan else [], [],
-                     require=rules.require, exclude=rules.exclude, concepts=concepts,
-                     sort=rules.sort, max_results=rules.max_results)
     faceted = [item for item in snapshot.records if _passes_facets(item.record, rules)]
-    ids = {id(item.record): item.rec_id for item in faceted}
-    filtered, stats, missing, missing_failed = _theme_filter(
+    by_record = {id(item.record): item for item in faceted}
+    filtered, stats, missing, missing_failed, passed_exclude = _theme_filter(
         [item.record for item in faceted], rules.require, rules.exclude,
     )
     ranked, truncated = _rank_and_limit(filtered, plan)
@@ -2778,11 +2868,12 @@ def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules) -> ScreeningResu
     for index, record in ranked:
         if plan.sort in FETCH_SORT_CHOICES and (record.ranking_score is not None or record.ranking_evidence):
             record = replace(record, ranking_score=None, ranking_evidence={})
-        candidates.append(Candidate(ids[id(filtered[index])], record))
+        candidates.append(Candidate(by_record[id(filtered[index])].rec_id, record))
     groups = _ranking_groups(plan)
-    groups_usable = any(_compile_term(_split_field_term(term)[1]) for group in groups for term in group)
+    groups_usable = _usable_groups(groups)
     return ScreeningResult(snapshot, rules, groups, groups_usable, filtered, stats,
-                           missing, missing_failed, ranks_available, candidates, truncated, snapshot.content_version)
+                           missing, missing_failed, ranks_available, candidates, truncated, snapshot.content_version,
+                           [by_record[id(record)] for record in passed_exclude])
 
 
 DIGEST_MAX_BYTES = 16 * 1024
@@ -2851,6 +2942,7 @@ class ScreeningResult:
     ranked: list[Candidate]
     truncated: int
     content_version: str
+    review_candidates: list[Candidate]
 
     @property
     def records(self) -> list[Candidate]:
@@ -2859,6 +2951,20 @@ class ScreeningResult:
     def _head(self, view: str) -> dict[str, Any]:
         return {"view": view, "snapshot_id": self.snapshot.snapshot_id,
                 "content_version": self.content_version}
+
+    def _review_bucket(self, record: Record, matched_count: int) -> tuple[str, list[str]]:
+        return _review_bucket(record, matched_count, len(self.groups) if self.groups_usable else 0)
+
+    def _triage_counts(self) -> dict[str, int | str]:
+        counts = dict.fromkeys((*REVIEW_BUCKETS, "enrichment_eligible"), 0)
+        for item in self.review_candidates:
+            record = item.record
+            matched = _concept_indices(record, self.groups) if self.groups_usable else []
+            bucket, _ = self._review_bucket(record, len(matched))
+            counts[bucket] += 1
+            if bucket == "B" and _abstract_status(record, self.snapshot.abstract_cache) in ("pending", "cached"):
+                counts["enrichment_eligible"] += 1
+        return {"collection": "passed_exclude", **counts}
 
     def manifest(self) -> dict[str, Any]:
         snapshot = self.snapshot
@@ -2934,6 +3040,7 @@ class ScreeningResult:
                 "concepts": {"group_count": len(self.groups), "per_group": by_group, **concepts},
             },
             "abstract_by_source": {"collection": "snapshot", "sources": abstract_by_source},
+            "triage": self._triage_counts(),
             "diagnostics": _facet_counts(d.code for d in snapshot.diagnostics),
         }
 
@@ -2950,25 +3057,47 @@ class ScreeningResult:
             "ancillary": _is_ancillary(record),
         }
 
-    def _cursor_signature(self, view: str, ids: list[str] | None = None) -> str:
+    def _cursor_signature(self, view: str, ids: list[str] | None = None, *, bucket: str | None = None) -> str:
         return _payload_hash({
             "snapshot": self.content_version, "rules": asdict(self.rules), "view": view, "ids": ids,
+            **({"bucket": bucket} if bucket is not None else {}),
         })
 
-    def digest(self, page_size: int = DIGEST_MAX_RECORDS, cursor: str | None = None) -> dict[str, Any]:
+    def _bucket_records(self, bucket: str) -> list[Candidate]:
+        plan = QueryPlan([], [], concepts=self.groups, sort=self.rules.sort)
+        by_rank, _ = _rank_and_limit([item.record for item in self.review_candidates], plan)
+        candidates = []
+        for index, record in by_rank:
+            matched = _concept_indices(record, self.groups) if self.groups_usable else []
+            if self._review_bucket(record, len(matched))[0] == bucket:
+                candidates.append(Candidate(self.review_candidates[index].rec_id, record))
+        return candidates
+
+    def digest(self, page_size: int = DIGEST_MAX_RECORDS, cursor: str | None = None, *,
+               bucket: str | None = None) -> dict[str, Any]:
         _page_limit(page_size, DIGEST_MAX_RECORDS)
-        signature = self._cursor_signature("digest")
+        if bucket is not None and bucket not in REVIEW_BUCKETS:
+            raise UsageError("bucket 必须是 A、B 或 C")
+        signature = self._cursor_signature("digest", bucket=bucket)
         index, offset = _page_position(signature, cursor)
-        size = len(self.ranked) - self.truncated
+        candidates = self.ranked if bucket is None else self._bucket_records(bucket)
+        size = len(candidates) - self.truncated if bucket is None else len(candidates)
         if offset or (cursor is not None and index >= size):
             raise UsageError("Digest 续页位置超出结果范围")
         output: list[dict[str, Any]] = []
         page = {**self._head("digest"), "records": output, "next_cursor": None}
+        if bucket is not None:
+            page["bucket"] = bucket
         for position in range(index, min(index + page_size, size)):
-            item = self.ranked[position]
+            item = candidates[position]
             record = item.record
             row = _record_brief(item)
-            row.update(citation_count=record.citation_count, **self._evidence(record, record))
+            evidence = self._evidence(record, record)
+            review_bucket, reasons = self._review_bucket(record, evidence["matched_group_count"])
+            status = _abstract_status(record, self.snapshot.abstract_cache)
+            row.update(citation_count=record.citation_count, **evidence, bucket=review_bucket,
+                       bucket_reasons=reasons, enrichment_status=status,
+                       enrichment_eligible=review_bucket == "B" and status in ("pending", "cached"))
             output.append(row)
             page["next_cursor"] = f"{signature}.{position + 1}.0" if position + 1 < size else None
             if _view_size(page) > DIGEST_MAX_BYTES:
@@ -2980,12 +3109,7 @@ class ScreeningResult:
     def details(self, rec_ids: list[str], page_size: int = DETAILS_MAX_RECORDS,
                 cursor: str | None = None) -> dict[str, Any]:
         _page_limit(page_size, DETAILS_MAX_RECORDS)
-        if not _strings(rec_ids) or not rec_ids or len(set(rec_ids)) != len(rec_ids):
-            raise UsageError("详情需要一个或多个互不重复的记录 ID")
-        candidates = {item.rec_id: item for item in self.snapshot.records}
-        for rec_id in rec_ids:
-            if rec_id not in candidates:
-                raise UsageError(f"快照中没有记录 ID {rec_id!r}")
+        candidates = _select_candidates(self.snapshot, rec_ids)
         ranked = {item.rec_id: item.record for item in self.ranked}
         signature = self._cursor_signature("details", rec_ids)
         index, offset = _page_position(signature, cursor)
@@ -2994,7 +3118,7 @@ class ScreeningResult:
         output: list[dict[str, Any]] = []
         page = {**self._head("details"), "records": output, "next_cursor": None}
         for position in range(index, min(index + page_size, len(rec_ids))):
-            item = candidates[rec_ids[position]]
+            item = candidates[position]
             record = item.record
             abstract = record.abstract or ""
             if offset and offset >= len(abstract):
@@ -3166,6 +3290,8 @@ EPILOG = """\
   litsearch --concept "South China Sea" --concept "marine bacteria,protist" --source crossref --explain
   litsearch "marine protist" --source crossref --limit 100 --save-snapshot candidates.json
   litsearch --from-json candidates.json --view digest --require protist
+  litsearch --from-json candidates.json --view digest --bucket B
+  litsearch --from-json candidates.json --enrich-snapshot enriched.json --id r2
   litsearch --list-presets
 """
 
@@ -3229,6 +3355,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="保存身份合并后的候选快照（UTF-8 JSON）")
     parser.add_argument("--from-json", metavar="PATH",
                         help="离线读取候选快照或 schema v1 旧结果，默认输出 Manifest")
+    parser.add_argument("--enrich-snapshot", metavar="PATH",
+                        help="联网补齐所选候选摘要并保存派生快照，需指定 --from-json 与 --id")
+    parser.add_argument("--enrich-budget", type=int, metavar="N",
+                        help="定向补摘要允许查询的新 DOI 上限，默认所选 ID 数")
     parser.add_argument("--local-type", metavar="VALUE", action="append",
                         help="离线文献类型分面，精确匹配，可重复")
     parser.add_argument("--local-journal", metavar="VALUE", action="append",
@@ -3237,8 +3367,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="筛选附属条目，默认保留全部")
     parser.add_argument("--view", choices=("manifest", "digest", "details"),
                         help="离线 JSON 视图（默认 manifest）")
+    parser.add_argument("--bucket", choices=REVIEW_BUCKETS, help="Digest 复核队列，按 A/B/C 分页")
     parser.add_argument("--id", dest="record_ids", action="append", metavar="REC_ID",
-                        help="按快照记录 ID 查看详情，可重复")
+                        help="选择详情或定向补摘要的记录 ID，可重复")
     parser.add_argument("--page-size", type=int, metavar="N",
                         help="离线每页条数（Digest 最多 20，详情最多 8）")
     parser.add_argument("--cursor", metavar="TOKEN", help="继续读取离线视图的下一页")
@@ -3358,6 +3489,8 @@ def _format_presets_text(overview: dict[str, Any]) -> str:
 _LOCAL_OPTIONS = {
     "view": "--view", "local_type": "--local-type", "local_journal": "--local-journal",
     "ancillary": "--ancillary", "record_ids": "--id", "page_size": "--page-size", "cursor": "--cursor",
+    "bucket": "--bucket",
+    "enrich_snapshot": "--enrich-snapshot", "enrich_budget": "--enrich-budget",
 }
 _OFFLINE_INCOMPATIBLE = {
     "source": "--source", "preset": "--preset", "year": "--year", "limit": "--limit",
@@ -3370,36 +3503,76 @@ _OFFLINE_INCOMPATIBLE = {
 }
 
 
-def _run_offline(args: argparse.Namespace, cwd: Path) -> int:
+def _screening_cli_rules(args: argparse.Namespace) -> ScreeningRules:
+    require, exclude, concepts = _cli_terms(args.require or [], args.exclude or [], args.concept or [])
+    return ScreeningRules(require=require, exclude=exclude,
+                          concepts=concepts if args.concept is not None else None,
+                          sort=args.sort or DEFAULT_SORT, max_results=args.max_results,
+                          work_types=args.local_type or [], journals=args.local_journal or [],
+                          ancillary=args.ancillary or "any")
+
+
+def _write_snapshot(path: Path, snapshot: Snapshot, overwrite: bool) -> int:
+    content = json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2, allow_nan=False)
+    for written in write_outputs(path, None, content, "", overwrite=overwrite):
+        print(str(written))
+    return EXIT_OK
+
+
+def _run_snapshot_enrichment(args: argparse.Namespace, cwd: Path, source: Path, http: Http,
+                             policy: RetryPolicy) -> int:
+    options = ("view", "bucket", "page_size", "cursor", "sort", "max_results")
+    if args.stdout or any(getattr(args, name) is not None for name in options):
+        raise UsageError("--enrich-snapshot 与视图、分页、排序和展示上限选项互斥")
+    if not args.record_ids:
+        raise UsageError("--enrich-snapshot 需要至少一个 --id")
+    if not args.enrich_snapshot.strip():
+        raise UsageError("--enrich-snapshot 需要非空输出路径")
+    target = _absolute_path(Path(args.enrich_snapshot), cwd)
+    if source == target or (source.exists() and target.exists() and source.samefile(target)):
+        raise UsageError("派生快照需要与 --from-json 不同的输出文件")
+    _check_output_paths([target], args.overwrite)
+    rules = _screening_cli_rules(args)
+    snapshot = _read_snapshot(source)
+    enriched = SearchClient(Config(), http, retry=policy).enrich_snapshot(
+        snapshot, args.record_ids, budget=args.enrich_budget, rules=rules,
+    )
+    return _write_snapshot(target, enriched, args.overwrite)
+
+
+def _run_snapshot(args: argparse.Namespace, cwd: Path, http: Http, policy: RetryPolicy,
+                  sleep_fn: Callable[[float], None]) -> int:
     used = [option for name, option in _OFFLINE_INCOMPATIBLE.items() if getattr(args, name) is not None]
     for name, option in (("explain", "--explain"), ("list_presets", "--list-presets"),
-                         ("no_doi_list", "--no-doi-list"), ("overwrite", "--overwrite"), ("query", "检索词")):
+                         ("no_doi_list", "--no-doi-list"), ("query", "检索词")):
         if getattr(args, name):
             used.append(option)
     if used:
         raise UsageError("--from-json 不适用的选项：" + "、".join(used))
     if not args.from_json.strip():
         raise UsageError("--from-json 需要非空候选 JSON 路径")
+    path = _absolute_path(Path(args.from_json), cwd)
+    if args.enrich_snapshot is not None:
+        http.sleep = sleep_fn
+        return _run_snapshot_enrichment(args, cwd, path, http, policy)
+    if args.overwrite or args.enrich_budget is not None:
+        raise UsageError("在 --from-json 模式下，--overwrite 和 --enrich-budget 需要 --enrich-snapshot")
     view = args.view or "manifest"
     if args.record_ids is not None and view != "details":
         raise UsageError("--id 需要 --view details")
     if view == "details" and not args.record_ids:
         raise UsageError("--view details 需要至少一个 --id")
+    if args.bucket is not None and view != "digest":
+        raise UsageError("--bucket 需要 --view digest")
     if view == "manifest" and (args.page_size is not None or args.cursor is not None):
         raise UsageError("--page-size 和 --cursor 需要 Digest 或详情视图")
-    require, exclude, concepts = _cli_terms(args.require or [], args.exclude or [], args.concept or [])
-    rules = ScreeningRules(require=require, exclude=exclude,
-                           concepts=concepts if args.concept is not None else None,
-                           sort=args.sort or DEFAULT_SORT, max_results=args.max_results,
-                           work_types=args.local_type or [], journals=args.local_journal or [],
-                           ancillary=args.ancillary or "any")
-    snapshot = _read_snapshot(_absolute_path(Path(args.from_json), cwd))
-    result = snapshot.screen(rules)
+    rules = _screening_cli_rules(args)
+    result = _read_snapshot(path).screen(rules)
     if view == "manifest":
         payload = result.manifest()
     elif view == "digest":
         size = DIGEST_MAX_RECORDS if args.page_size is None else args.page_size
-        payload = result.digest(size, args.cursor)
+        payload = result.digest(size, args.cursor, bucket=args.bucket)
     else:
         size = DETAILS_MAX_RECORDS if args.page_size is None else args.page_size
         payload = result.details(args.record_ids, size, args.cursor)
@@ -3410,7 +3583,7 @@ def _run_offline(args: argparse.Namespace, cwd: Path) -> int:
 def run(args: argparse.Namespace, cwd: Path, http: Http,
         policy: RetryPolicy, sleep_fn: Callable[[float], None]) -> int:
     if args.from_json is not None:
-        return _run_offline(args, cwd)
+        return _run_snapshot(args, cwd, http, policy, sleep_fn)
     used_local = [option for name, option in _LOCAL_OPTIONS.items() if getattr(args, name) is not None]
     if used_local:
         raise UsageError("需要 --from-json 的选项：" + "、".join(used_local))
@@ -3464,11 +3637,7 @@ def run(args: argparse.Namespace, cwd: Path, http: Http,
         print(json.dumps(explanation, ensure_ascii=False, indent=2))
         return EXIT_OK
     if snapshot_path is not None:
-        snapshot = client.capture(plan)
-        content = json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2, allow_nan=False)
-        for path in write_outputs(snapshot_path, None, content, "", overwrite=args.overwrite):
-            print(str(path))
-        return EXIT_OK
+        return _write_snapshot(snapshot_path, client.capture(plan), args.overwrite)
     main_path, doi_path = resolve_outputs(args, cfg, plan, cwd)
     result = client.search(plan)
     ordered, report = result.records, result.report

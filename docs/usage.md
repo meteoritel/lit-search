@@ -219,6 +219,7 @@ litsearch --from-json candidates.json --require "protist,ciliate" --local-type a
 | `--local-type VALUE` / `--local-journal VALUE` | 各分面内可重复指定，任一值命中即可。类型与期刊同时出现时，两者均需满足。按 Unicode NFKC、大小写及空白归一化后的精确值比较，`@unknown` 选择缺失值 |
 | `--ancillary any/only/exclude` | 保留全部、只保留附属条目或排除附属条目，默认 `any` |
 | `--view manifest/digest/details` | 选择 JSON 视图，默认 `manifest` |
+| `--bucket A/B/C` | 与 `--view digest` 使用，分页读取某个复核队列 |
 | `--id REC_ID` | 与 `--view details` 使用，可重复，按给出的 ID 顺序读取 |
 | `--page-size N` / `--cursor TOKEN` | 设置 Digest 或详情的页大小，或从 `next_cursor` 继续读取 |
 
@@ -235,6 +236,33 @@ Manifest 的类型、期刊、年份及概念覆盖基于通过 require、尚未
 视图中的 `rec_id` 在同一快照内稳定。过长题录字段在 `truncated_fields` 中列出；摘要分段用 `abstract_start`、`abstract_end` 和 `abstract_length` 表示字符位置，按位置拼接 `abstract` 即得全文。
 
 从 schema v1 检索结果重筛时，候选以文件的 `results` 为准。`coverage` 给出原始 `filter_stats`、截断量和逐查询排名证据可用性。逐查询排名证据缺失时，用显式概念组和 `--sort bm25` 进行主题排序，或选择 citations、year、relevance。读取失败、JSON 格式错误和不适用的选项都返回退出码 2。
+
+### 候选复核队列
+
+`--bucket` 读取通过分面和 `--exclude` 的候选，在应用 `--require` 硬过滤及 `--max-results` 之前对该集合排序和分桶。概念组沿用 Digest 的命中规则。续页时保留原桶与筛选选项。Manifest 的 `triage` 给出该集合的各桶计数和 `enrichment_eligible` 计数。
+
+| 桶 | 条件（按优先级判断） |
+|---|---|
+| C | 附属条目 |
+| A | 有有效主题组、命中全部主题组且有摘要 |
+| B | 命中至少一个主题组、出现在至少两个不同的来源与查询组合，或任一检索排名前 10 |
+| C | 其余候选 |
+
+Digest 的 `bucket_reasons` 给出触发条件。桶位用于安排证据复核优先级。缺摘要且有 DOI 的 B 候选可在 `enrichment_eligible` 为 `true` 时进入补齐队列。`enrichment_status` 为 `available`（已有摘要）、`no_doi`（缺 DOI）、`pending`（尚未查询）、`cached`（已有可用于填充的 DOI 缓存）或 `not_found`（已查询且无摘要）。
+
+### 定向补摘要
+
+```shell
+litsearch --from-json candidates.json --view digest --bucket B
+litsearch --from-json candidates.json --enrich-snapshot enriched.json --id r2 --id r7 --enrich-budget 2
+litsearch --from-json enriched.json --view digest --require "abstract:time series"
+```
+
+`--enrich-snapshot PATH` 显式向 Europe PMC 查询所选候选。它接受一个或多个互不重复的 `--id`，并独立于配置、预设和凭据。沿用选取队列时的概念组、分面和排除词。标题已命中排除词、分面不符以及已有摘要的候选会在查询前跳过。`--require` 只参与主题组回退，补齐后用所需的 `--exclude` 和 `--require` 重筛，依据新摘要判定。
+
+`--enrich-budget N` 限制新增查询的 DOI 数，按给出的 ID 顺序消费，默认采用所选 ID 数。设为 `0` 时只读派生快照中的已有缓存。缓存命中、分页和重试均不占预算。补齐只填空摘要，保留候选 ID、检索排名与抓取计划。
+
+命令成功时写入派生快照并在 stdout 输出路径。使用与输入不同的文件，已有目标可用 `--overwrite` 原子替换。后续进程可从派生快照继续筛选或补齐，复用已找到摘要和已查无摘要的 DOI。联网失败时保留输入及已有目标文件，可用原命令重试。
 
 ## 输出与错误
 
