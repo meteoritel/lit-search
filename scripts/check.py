@@ -117,6 +117,19 @@ raise SystemExit(litsearch.main(["q", "--source", "crossref", "--limit", "1"] + 
                                 cwd=temporary, env=env, check=True, capture_output=True,
                                 text=True, encoding="utf-8")
         assert json.loads(copied.stdout)["version"] == version
+
+        snapshot = temporary / "候选.json"
+        subprocess.run([*probe_command, "--save-snapshot", str(snapshot)], cwd=temporary,
+                       env=encoded_env, check=True, capture_output=True)
+        digest = subprocess.run([str(command), "--from-json", str(snapshot), "--view", "digest"],
+                                cwd=temporary, env=encoded_env, check=True, capture_output=True)
+        candidate, = json.loads(digest.stdout.decode("utf-8"))["records"]
+        assert candidate["title"] == 'Smoke "test", 海洋'
+        detail = subprocess.run([str(python), "-I", str(standalone), "--from-json", str(snapshot),
+                                 "--view", "details", "--id", candidate["rec_id"]],
+                                cwd=temporary, env=encoded_env, check=True, capture_output=True)
+        record, = json.loads(detail.stdout.decode("utf-8"))["records"]
+        assert record["doi"] == "10.1000/smoke"
     print("Wheel, sdist, installed offline search and standalone checks passed.")
 
 
