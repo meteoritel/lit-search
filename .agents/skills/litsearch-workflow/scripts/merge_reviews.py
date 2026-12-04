@@ -4,23 +4,25 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from dataclasses import asdict
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
-norm_doi = import_module("litsearch").norm_doi
+litsearch = import_module("litsearch")
 
 IDENTITY = ("snapshot_id", "content_version")
 TIERS = {"include": (1, 2), "exclude": (3,), "pending": (None,)}
+SCREENING_ARGS = {"require", "exclude", "concept", "sort", "max_results", "local_type", "local_journal", "ancillary"}
 
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def read_batch(path, identity):
+def read_batch(path, identity, rules_version):
     batch = read_json(path)
     if any(batch[key] != value for key, value in identity.items()):
         raise ValueError(f"批次和 Manifest 的快照版本不一致：{path}")
@@ -30,6 +32,8 @@ def read_batch(path, identity):
         page = read_json(detail_path)
         if page["view"] != "details" or any(page[key] != value for key, value in identity.items()):
             raise ValueError(f"详情页类型或快照版本不匹配：{detail_path}")
+        if page["rules_version"] != rules_version:
+            raise ValueError(f"详情页与最终筛选规则不匹配：{detail_path}")
         for row in page["records"]:
             evidence[row["rec_id"]].append(row)
 
@@ -53,19 +57,61 @@ def read_batch(path, identity):
         if not valid_quote:
             raise ValueError(f"引句须来自详情页的题名或摘要片段：{path} {rec_id}")
         metadata = {field: rows[0][field] for field in ("title", "year", "venue", "abstract_source")}
-        if "doi" not in rows[0].get("truncated_fields", []):
-            metadata["doi"] = norm_doi(rows[0]["doi"])
         yield rec_id, metadata, (decision, tier, reason, quote)
+
+
+def verify_manifests(session, directory, final_path, snapshot_path):
+    parser = litsearch.build_parser()
+    parser.allow_abbrev = False
+    defaults = vars(parser.parse_args([]))
+    snapshots = {snapshot_path: litsearch._read_snapshot(snapshot_path)}
+    final_manifest = None
+    for iteration in session["rule_iterations"]:
+        argv = iteration["args"]
+        if not isinstance(argv, list) or any(not isinstance(arg, str) or arg in {"-h", "--help", "--version"}
+                                             for arg in argv):
+            raise ValueError("rule_iterations.args 必须是离线筛选参数的字符串数组")
+        args = parser.parse_args(argv)
+        if any(value != defaults[key] for key, value in vars(args).items() if key not in SCREENING_ARGS):
+            raise ValueError("rule_iterations.args 只接受离线筛选规则")
+        path = (directory / iteration.get("snapshot", session["snapshot"])).resolve()
+        if path not in snapshots:
+            snapshots[path] = litsearch._read_snapshot(path)
+        snapshot, version = snapshots[path]
+        result = litsearch._screen_snapshot(snapshot, litsearch._screening_cli_rules(args), version)
+        manifest_path = (directory / iteration["manifest"]).resolve()
+        manifest = read_json(manifest_path)
+        if manifest != result.manifest():
+            raise ValueError(f"Manifest 与本轮快照或筛选规则不匹配：{manifest_path}")
+        if manifest_path == final_path and path == snapshot_path:
+            final_manifest = manifest
+    if final_manifest is None:
+        raise ValueError("rule_iterations 必须包含最终快照及 Manifest 对应的筛选规则")
+    return snapshots[snapshot_path][0], final_manifest
+
+
+def source_window(snapshot):
+    plan = snapshot.plan
+    return {
+        "sources": plan.sources if plan else sorted({row["source"] for row in snapshot.queries if row.get("source")}),
+        "queries": snapshot.queries,
+        "limit": plan.limit if plan else None,
+        "fetch_sort": plan.fetch_sort if plan else None,
+        "plan": asdict(plan) if plan else None,
+    }
 
 
 def merge_reviews(session_path, batch_paths):
     session = read_json(session_path)
-    manifest = read_json(session_path.parent / session["manifest"])
-    if manifest["view"] != "manifest":
-        raise ValueError("session.manifest 必须指向最终 Manifest")
+    directory = session_path.parent
+    snapshot, manifest = verify_manifests(session, directory, (directory / session["manifest"]).resolve(),
+                                          (directory / session["snapshot"]).resolve())
     identity = {key: manifest[key] for key in IDENTITY}
     review_ids = list(dict.fromkeys(session["review_ids"]))
     expected = set(review_ids)
+    candidates = {item.rec_id: item.record for item in snapshot.records}
+    if unknown := expected - candidates.keys():
+        raise ValueError(f"快照中没有应审 ID：{', '.join(sorted(unknown))}")
     audit_samples = session.get("audit_samples", [])
     if set(audit_samples) - expected:
         raise ValueError("audit_samples 中的 ID 必须在 review_ids 中")
@@ -73,7 +119,7 @@ def merge_reviews(session_path, batch_paths):
     evidence = defaultdict(dict)
     metadata = {}
     for path in batch_paths:
-        for rec_id, record, judgment in read_batch(path, identity):
+        for rec_id, record, judgment in read_batch(path, identity, manifest["rules_version"]):
             if rec_id not in expected:
                 raise ValueError(f"判读 ID 不在 review_ids 中：{path} {rec_id}")
             metadata[rec_id] = record
@@ -85,7 +131,7 @@ def merge_reviews(session_path, batch_paths):
     for rec_id in review_ids:
         judgments = evidence[rec_id]
         positions = {(decision, tier) for decision, tier, _, _ in judgments}
-        row = {"rec_id": rec_id, **metadata.get(rec_id, {}), "findings": [
+        row = {"rec_id": rec_id, **metadata.get(rec_id, {}), "doi": litsearch.norm_doi(candidates[rec_id].doi), "findings": [
             {"decision": decision, "tier": tier, "reason_code": reason, "evidence_quote": quote,
              "batches": sorted(paths)}
             for (decision, tier, reason, quote), paths in judgments.items()
@@ -108,7 +154,8 @@ def merge_reviews(session_path, batch_paths):
                 included_without_doi.append(rec_id)
 
     audit = {
-        **session, **identity, "coverage": manifest["coverage"], "windows": manifest["windows"],
+        **session, **identity, "rules_version": manifest["rules_version"],
+        "source_window": source_window(snapshot), "coverage": manifest["coverage"], "windows": manifest["windows"],
         "screening_counts": manifest["counts"], "counts_by_tier": {key: len(rows) for key, rows in tiers.items()},
         "batch_files": [str(path) for path in batch_paths], "missing_ids": missing, "conflicting_ids": conflicts,
         "included_without_doi": included_without_doi, "decisions": tiers,
@@ -117,6 +164,7 @@ def merge_reviews(session_path, batch_paths):
 
 
 def main():
+    litsearch._force_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("output_dir", type=Path)
@@ -134,7 +182,7 @@ def main():
                 (staging / filename).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                                                 encoding="utf-8", newline="\n")
             staging.rename(args.output_dir)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, litsearch.LitsearchError) as exc:
         parser.exit(2, f"文献判读汇总失败：{exc}\n")
 
 

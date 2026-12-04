@@ -216,14 +216,14 @@ litsearch --from-json candidates.json --require "protist,ciliate" --local-type a
 
 | 选项 | 离线用途 |
 |---|---|
-| `--local-type VALUE` / `--local-journal VALUE` | 各分面内可重复指定，任一值命中即可。类型与期刊同时出现时，两者均需满足。按 Unicode NFKC、大小写及空白归一化后的精确值比较，`@unknown` 选择缺失值 |
+| `--local-type VALUE` / `--local-journal VALUE` | 各分面内可重复指定，任一值命中即可。类型与期刊同时出现时，两者均需满足。按 Unicode NFKC、大小写及空白归一化后的精确值比较。保留写法 `@unknown` 选择缺失值，`@Unknown` 匹配同名元数据 |
 | `--ancillary any/only/exclude` | 保留全部、只保留附属条目或排除附属条目，默认 `any` |
 | `--view manifest/digest/details` | 选择 JSON 视图，默认 `manifest` |
 | `--bucket A/B/C` | 与 `--view digest` 使用，分页读取某个复核队列 |
 | `--id REC_ID` | 与 `--view details` 使用，可重复，按给出的 ID 顺序读取 |
 | `--page-size N` / `--cursor TOKEN` | 设置 Digest 或详情的页大小，或从 `next_cursor` 继续读取 |
 
-输出上限以 UTF-8 字节计入 JSON 包装和结尾换行。续页时保留文件、筛选规则、排序与详情 ID 列表，并将上页的 `next_cursor` 传给 `--cursor`。值为 `null` 表示已经读完。
+输出上限以 UTF-8 字节计入 JSON 包装和结尾换行。视图的 `content_version` 和 `rules_version` 分别标识候选内容和生效的筛选规则。续页时保留文件、筛选规则、排序与详情 ID 列表，并将上页的 `next_cursor` 传给 `--cursor`。值为 `null` 表示已经读完。
 
 | 视图 | 输出上限 | 内容 |
 |---|---|---|

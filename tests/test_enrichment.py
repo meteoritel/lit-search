@@ -1,7 +1,8 @@
 """摘要补齐经过完整检索 Interface，所有响应来自离线 opener。"""
 
-import json
 import io
+import json
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -213,7 +214,8 @@ def test_batch_invalid_metadata_remains_a_network_error(item):
             sources=["crossref"], enrich_abstracts=2))
 
 
-def test_frozen_real_metadata_restores_core_records_before_hard_filtering():
+@pytest.fixture
+def frozen_retrieval():
     directory = Path(__file__).parent / "fixtures"
     snapshot = json.loads((directory / "retrieval_replay.json").read_text(encoding="utf-8"))
     labels = json.loads((directory / "retrieval_gold.json").read_text(encoding="utf-8"))
@@ -231,8 +233,42 @@ def test_frozen_real_metadata_restores_core_records_before_hard_filtering():
     client = litsearch.SearchClient(litsearch.Config(api_keys={"openalex": "key"}),
                                   litsearch.Http(opener=opener, polite=0))
     plan = make_plan(limit=100, require=snapshot["require"], merge_policy="doi")
+    return client, plan, core
+
+
+def test_frozen_real_metadata_restores_core_records_before_hard_filtering(frozen_retrieval):
+    client, plan, core = frozen_retrieval
     before = client.search(plan)
-    from dataclasses import replace
     after = client.search(replace(plan, enrich_abstracts=100))
     assert len(core & {r.doi for r in before.records}) == 4
     assert len(core & {r.doi for r in after.records}) == 7
+
+
+def test_frozen_review_queues_rescue_core_records_before_hard_filtering(frozen_retrieval):
+    client, plan, core = frozen_retrieval
+    snapshot = client.capture(plan)
+    rules = litsearch.ScreeningRules(require=plan.require)
+    result = snapshot.screen(rules)
+    doi_by_id = {candidate.rec_id: candidate.record.doi for candidate in snapshot.records}
+
+    def queue(bucket):
+        cursor = None
+        while True:
+            page = result.digest(bucket=bucket, cursor=cursor)
+            yield from page["records"]
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+
+    bucket_a, bucket_b = list(queue("A")), list(queue("B"))
+    core_in_pool = core & set(doi_by_id.values())
+    core_in_review = core & {doi_by_id[row["rec_id"]] for row in bucket_a + bucket_b}
+    before = core & {candidate.record.doi for candidate in result.records}
+    targets = [row["rec_id"] for row in bucket_b if row["enrichment_eligible"]]
+    derived = client.enrich_snapshot(snapshot, targets, rules=rules)
+    after = core & {candidate.record.doi for candidate in derived.screen(rules).records}
+
+    assert len(core_in_review) == len(core_in_pool) == 8
+    assert len(before) == 4
+    assert len(after - before) == 3
+    assert after - before <= {doi_by_id[rec_id] for rec_id in targets}

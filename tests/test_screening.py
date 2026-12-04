@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import litsearch
+import pytest
 from conftest import SleepRecorder, make_http
 
 
@@ -22,6 +23,70 @@ def crossref_page(records):
 
 def paper(doi, title, **fields):
     return {"DOI": doi, "title": [title], "type": "journal-article", **fields}
+
+
+def test_capture_round_trips_provider_integer_metadata(tmp_path, capsys):
+    response = crossref_page([
+        paper("10.10/low", "Lower citations", **{"is-referenced-by-count": -1}),
+        paper("10.10/high", "Higher citations", **{"is-referenced-by-count": 2**63}),
+    ])
+    cli(tmp_path, "topic", "--source", "crossref", "--save-snapshot", "capture.json", responses=[response])
+    capsys.readouterr()
+    assert cli(tmp_path, "--from-json", "capture.json", "--view", "digest") == []
+    rows = json.loads(capsys.readouterr().out)["records"]
+    assert [(row["title"], row["citation_count"]) for row in rows] == [
+        ("Higher citations", 2**63), ("Lower citations", -1),
+    ]
+
+
+def test_capture_rejects_unpaired_surrogates_as_remote_errors(tmp_path):
+    response = crossref_page([paper("10.10/a", "Invalid Unicode \ud800")])
+    with pytest.raises(litsearch.NetworkError, match="crossref.*JSON"):
+        cli(tmp_path, "topic", "--source", "crossref", "--save-snapshot", "capture.json", responses=[response])
+    assert not (tmp_path / "capture.json").exists()
+
+
+def test_screening_preserves_each_candidate_id_for_shared_record():
+    record = litsearch.Record(title="Monthly protist observations", doi="10.10/a")
+    snapshot = litsearch.Snapshot(
+        [litsearch.Candidate("first", record), litsearch.Candidate("second", record)],
+        "a" * 32, litsearch.QueryPlan(["protist"], ["crossref"]), [], litsearch.MergeStats(), [],
+    )
+    result = snapshot.screen(litsearch.ScreeningRules(require=[["title:protist"]]))
+    for page in (result.digest(), result.digest(bucket="B")):
+        assert [row["rec_id"] for row in page["records"]] == ["first", "second"]
+
+
+def test_unknown_facet_distinguishes_missing_and_literal_values(tmp_path, capsys):
+    response = crossref_page([
+        paper("10.10/a", "A record without venue"),
+        paper("10.10/b", "A record with literal venue", **{"container-title": ["@Unknown"]}),
+    ])
+    cli(tmp_path, "topic", "--source", "crossref", "--save-snapshot", "capture.json", responses=[response])
+    capsys.readouterr()
+    assert cli(tmp_path, "--from-json", "capture.json") == []
+    facet = json.loads(capsys.readouterr().out)["facets"]["journals"]
+    assert facet["top"][0]["value"] == "@Unknown" and facet["unknown"] == 1
+    args = ["--from-json", "capture.json", "--view", "digest", "--local-journal"]
+    for selector, title in (("@unknown", "A record without venue"), ("@Unknown", "A record with literal venue")):
+        assert cli(tmp_path, *args, selector) == []
+        assert [row["title"] for row in json.loads(capsys.readouterr().out)["records"]] == [title]
+
+
+def test_snapshot_cursor_rejects_updated_record_content():
+    snapshot = litsearch.Snapshot(
+        [litsearch.Candidate("first", litsearch.Record(title="First", citation_count=2)),
+         litsearch.Candidate("second", litsearch.Record(title="Second", citation_count=1))],
+        "a" * 32, litsearch.QueryPlan(["topic"], ["crossref"]), [], litsearch.MergeStats(), [],
+    )
+    snapshot = litsearch.Snapshot.from_dict(snapshot.to_dict())
+    first = snapshot.screen().digest(page_size=1)
+    assert first["records"][0]["rec_id"] == "first"
+    snapshot.records[1].record.citation_count = 3
+    result = snapshot.screen()
+    assert result.digest(page_size=1)["records"][0]["rec_id"] == "second"
+    with pytest.raises(litsearch.UsageError, match="cursor"):
+        result.digest(page_size=1, cursor=first["next_cursor"])
 
 
 def test_capture_preserves_merged_candidates_before_screening(tmp_path, capsys):

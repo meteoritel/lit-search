@@ -41,7 +41,7 @@
 
 ## 汇总与审计
 
-把本轮范围保存为 `session.json`。`manifest` 指向同一最终快照和规则下的 Manifest，路径相对于 `session.json`。`source_window` 记录来源、编译查询、候选上限、抓取序和关键来源条件。用 `--explain` 或本地程序从快照投影所需的 `plan` 和 `queries` 字段，整份候选文件留在本地。如果旧结果缺少来源窗口字段，保留已知字段并将未知值标为 `null`。
+把本轮范围保存为 `session.json`。`snapshot` 和 `manifest` 分别指向最终快照和该快照的最终 Manifest。所有路径相对于 `session.json`。在 `rule_iterations` 中填入每轮的 Manifest、筛选参数和调整理由，包含最终一轮。`args` 接受 `--require`、`--exclude`、`--concept`、`--sort`、`--max-results`、`--local-type`、`--local-journal` 和 `--ancillary`。使用早期快照的迭代需额外指定该轮 `snapshot`。整份候选文件留在本地，汇总脚本会从最终快照提取审计所需的来源、查询和抓取计划。对旧结果，审计保留已知的查询信息，可用性未知的抓取计划字段为 `null`。
 
 ```json
 {
@@ -52,14 +52,8 @@
   },
   "snapshot": "enriched.json",
   "manifest": "final.json",
-  "source_window": {
-    "sources": ["crossref"],
-    "queries": ["estuary ciliate", "estuarine ciliates"],
-    "limit": 100,
-    "fetch_sort": "relevance"
-  },
   "rule_iterations": [
-    {"args": [], "manifest": "broad.json", "reason": "检查候选范围"},
+    {"args": [], "snapshot": "candidates.json", "manifest": "broad.json", "reason": "检查候选范围"},
     {"args": ["--local-type", "article", "--sort", "bm25", "--require", "time series,monthly"], "manifest": "final.json", "reason": "按文献类型和重复采样术语初筛"}
   ],
   "enrichment": [
@@ -71,6 +65,6 @@
 }
 ```
 
-执行 `merge_reviews.py` 时提供 `session.json`、待创建的输出目录和各批次路径。脚本校验快照身份、应审 ID 和引句。相同结论及引句合并并保留批次来源。同一 ID 的 decision 或 Tier 不一致时保留全部分歧证据，标记 `conflicting_reviews`。应审列表中没有判读结果的 ID 标记 `missing_review`，两者都进入待核查。需要采用裁决结果时，保存原批次和审计，在新一轮记录裁决理由及原批次路径，再用裁决后批次写入新目录。
+执行 `merge_reviews.py` 时提供 `session.json`、待创建的输出目录和各批次路径。脚本重算各轮 Manifest，并核对批次详情使用的最终快照与 `rules_version`，以及应审 ID 和引句。相同结论及引句合并并保留批次来源。同一 ID 的 decision 或 Tier 不一致时保留全部分歧证据，标记 `conflicting_reviews`。应审列表中没有判读结果的 ID 标记 `missing_review`，两者都进入待核查。需要采用裁决结果时，保存原批次和审计，在新一轮记录裁决理由及原批次路径，再用裁决后批次写入新目录。
 
-交付 `tiers.json`、`selected.doi.txt` 和 `audit.json`。脚本选中 Tier 1 和 Tier 2，用户指定其他交付范围时依据已生成的分级清单提取。DOI 小写、去前缀并去重，缺失或截短的 DOI 在审计的 `included_without_doi` 中记录。保留 `session.json`、Manifest、批次与详情页，便于依据 `rec_id` 还原原文和规则。主 Agent 用脚本写入完整产物，再按所需范围读取小段结果或计数。
+交付 `tiers.json`、`selected.doi.txt` 和 `audit.json`。脚本选中 Tier 1 和 Tier 2，用户指定其他交付范围时依据已生成的分级清单提取。脚本按 `rec_id` 从最终快照读取完整 DOI，小写、去前缀并去重，在审计的 `included_without_doi` 中记录确实缺少 DOI 的纳入记录。保留 `session.json`、各轮快照、Manifest、批次与详情页，便于依据 `rec_id` 还原原文和规则。主 Agent 用脚本写入完整产物，再按所需范围读取小段结果或计数。

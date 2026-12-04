@@ -370,15 +370,14 @@ class Snapshot:
     legacy_coverage: dict[str, Any] | None = None
     generated: str = field(default_factory=lambda: _dt.date.today().isoformat())
     abstract_cache: dict[str, str | None] = field(default_factory=dict)
-    _content_version: str | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Snapshot:
-        return _load_snapshot(payload)
+        return _load_snapshot(payload)[0]
 
     @property
     def content_version(self) -> str:
-        return self._content_version if self._content_version is not None else self.to_dict()["content_version"]
+        return self.to_dict()["content_version"]
 
     def screen(self, rules: ScreeningRules | None = None) -> ScreeningResult:
         return _screen_snapshot(self, rules if rules is not None else ScreeningRules())
@@ -402,8 +401,7 @@ class Snapshot:
         }
         if self.abstract_cache:
             payload["abstract_cache"] = dict(self.abstract_cache)
-        self._content_version = _payload_hash(payload)
-        return {**payload, "content_version": self._content_version}
+        return {**payload, "content_version": _payload_hash(payload)}
 
 
 def _view_json(payload: dict[str, Any]) -> str:
@@ -501,14 +499,31 @@ def _reject_json_constant(token: str) -> None:
     raise ValueError(f"非法 JSON 数值：{token}")
 
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _validate_json_unicode(value: Any) -> None:
+    if isinstance(value, str):
+        if not value.isascii() and _SURROGATE.search(value):
+            raise ValueError("JSON 字符串含未配对的 Unicode 代理码点")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_json_unicode(key)
+            _validate_json_unicode(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json_unicode(item)
+
+
 def decode_json(payload: bytes, source: str) -> dict:
     """外部响应必须是 UTF-8 编码的 JSON object。"""
     try:
         decoded = json.loads(payload.decode("utf-8"), parse_constant=_reject_json_constant)
         if not isinstance(decoded, dict):
             raise NetworkError(f"{source}: 响应根节点必须是 JSON object")
+        _validate_json_unicode(decoded)
         return decoded
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise NetworkError(
             f"{source}: 远端返回的不是合法 JSON（{exc}）"
         ) from exc
@@ -831,39 +846,49 @@ def _group_indices(groups: list[list[str]], matches_term: Callable[[str], bool])
     return [index for index, group in enumerate(groups, 1) if any(matches_term(term) for term in group)]
 
 
+@dataclass(slots=True)
+class _ThemeFilterResult:
+    passed_require: list[int]
+    passed_exclude: list[int]
+    stats: FilterStats
+    abstract_missing: int
+    abstract_missing_failed_require: int
+
+
 def _theme_filter(records: list[Record], require_groups: list[list[str]],
-                  exclude_terms: list[str]) -> tuple[list[Record], FilterStats, int, int, list[Record]]:
+                  exclude_terms: list[str]) -> _ThemeFilterResult:
     stats = FilterStats(before=len(records), per_group=[0] * len(require_groups))
     if not require_groups and not exclude_terms:
         stats.passed_exclude = stats.after = len(records)
-        return list(records), stats, sum(not r.abstract for r in records), 0, records
+        positions = list(range(len(records)))
+        return _ThemeFilterResult(positions, positions, stats, sum(not r.abstract for r in records), 0)
     passed = []
     passed_exclude = []
     missing = missing_failed = 0
-    for record in records:
+    for position, record in enumerate(records):
         text = _text_fields(record)
         if any(_field_hits(term, text) for term in exclude_terms):
             stats.excluded += 1
             continue
-        passed_exclude.append(record)
+        passed_exclude.append(position)
         missing += not record.abstract
         groups = _group_indices(require_groups, lambda term: _field_hits(term, text))
         for index in groups:
             stats.per_group[index - 1] += 1
         if len(groups) == len(require_groups):
-            passed.append(record)
+            passed.append(position)
         else:
             missing_failed += not record.abstract
     stats.after = len(passed)
     stats.passed_exclude = len(passed_exclude)
-    return passed, stats, missing, missing_failed, passed_exclude
+    return _ThemeFilterResult(passed, passed_exclude, stats, missing, missing_failed)
 
 
 def apply_filters(records: list[Record], require_groups: list[list[str]],
                   exclude_terms: list[str]) -> tuple[list[Record], FilterStats]:
     """在排除规则后的同一集合上计算各 require 组的独立保留量。"""
-    filtered, stats, _, _, _ = _theme_filter(records, require_groups, exclude_terms)
-    return filtered, stats
+    result = _theme_filter(records, require_groups, exclude_terms)
+    return [records[position] for position in result.passed_require], result.stats
 
 
 def _is_ancillary(record: Record) -> bool:
@@ -880,8 +905,8 @@ def _sort_key(sort: str) -> Callable[[Record], tuple]:
         # 缺少来源相关分的记录排到后段，内部按被引。
         def key(r: Record) -> tuple:
             if r.relevance_score is not None:
-                return (1, float(r.relevance_score))
-            return (0, float(r.citation_count or 0))
+                return (1, r.relevance_score)
+            return (0, r.citation_count or 0)
         return key
     return lambda r: (r.citation_count or 0, r.year or 0)
 
@@ -1065,7 +1090,7 @@ def _map_record(mapper: Callable[[dict], Record | None], item: dict, source: str
         raise NetworkError(f"{source}: is_open_access 必须是布尔值或 null")
     if record.relevance_score is not None and type(record.relevance_score) not in (int, float):
         raise NetworkError(f"{source}: relevance_score 必须是数值或 null")
-    if record.relevance_score is not None and not math.isfinite(record.relevance_score):
+    if type(record.relevance_score) is float and not math.isfinite(record.relevance_score):
         raise NetworkError(f"{source}: relevance_score 必须是有限数值")
     if not isinstance(record.source_id, str):
         raise NetworkError(f"{source}: source_id 必须是字符串")
@@ -2468,8 +2493,7 @@ def validate_plan(plan: QueryPlan) -> QueryPlan:
     return replace(plan, **normalized_text, queries=list(dict.fromkeys(q.strip() for q in plan.queries)), sources=sources,
                    year=year, oa_only=bool(plan.oa_only),
                    require=[list(g) for g in plan.require], exclude=list(plan.exclude),
-                   concepts=[list(g) for g in dict.fromkeys(
-                       tuple(dict.fromkeys(t.strip() for t in group)) for group in plan.concepts)])
+                   concepts=_normalize_concepts(plan.concepts))
 
 
 def _preset_lookup(preset: dict | None, key: str) -> Any:
@@ -2572,7 +2596,7 @@ def _json_count(value: Any) -> bool:
 
 
 def _json_score(value: Any) -> bool:
-    return value is None or type(value) is int and abs(value) < 2**63 or type(value) is float and math.isfinite(value)
+    return value is None or type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _strings(value: Any) -> bool:
@@ -2592,7 +2616,7 @@ def _snapshot_record(row: dict[str, Any], index: int) -> Record:
         if name in values and not _strings(values[name]):
             invalid.append(name)
     for name in ("year", "citation_count"):
-        if values[name] is not None and not _json_count(values[name]):
+        if values[name] is not None and type(values[name]) is not int:
             invalid.append(name)
     for name in ("relevance_score", "ranking_score"):
         if not _json_score(values.get(name)):
@@ -2651,7 +2675,7 @@ def _legacy_coverage(filters: Any, stats: Any, truncated: Any) -> dict[str, Any]
     return {"filters": filters, "filter_stats": stats, "truncated": truncated}
 
 
-def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
+def _load_snapshot(payload: dict[str, Any]) -> tuple[Snapshot, str | None]:
     if not isinstance(payload, dict):
         raise UsageError("输入 JSON 的顶层必须是对象")
     native = "snapshot_schema_version" in payload
@@ -2666,7 +2690,8 @@ def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
         raise UsageError("输入 JSON 缺少 records 或 results 数组")
     if not isinstance(queries, list) or any(
         not isinstance(entry, dict)
-        or any(key in entry and not _json_count(entry[key]) for key in _CAPTURE_COUNT_FIELDS)
+        or any(key in entry and not _json_count(entry[key]) for key in _CAPTURE_COUNT_FIELDS[1:])
+        or ("remote_total" in entry and (type(entry["remote_total"]) is not int or entry["remote_total"] < 0))
         or ("stop_reason" in entry and not isinstance(entry["stop_reason"], str))
         for entry in queries
     ):
@@ -2729,18 +2754,16 @@ def _load_snapshot(payload: dict[str, Any]) -> Snapshot:
         seen.add(rec_id)
         entries.append(Candidate(rec_id, record))
     snapshot = Snapshot(entries, snapshot_id, plan, queries, merge, diagnostics, parent, legacy, generated, cache)
-    if native:
-        snapshot._content_version = raw_version
-    return snapshot
+    return snapshot, raw_version if native else None
 
 
-def _read_snapshot(path: Path) -> Snapshot:
+def _read_snapshot(path: Path) -> tuple[Snapshot, str | None]:
     try:
         with path.open(encoding="utf-8-sig") as stream:
             payload = json.load(stream, parse_constant=_reject_json_constant)
     except (OSError, ValueError, RecursionError) as exc:
         raise UsageError(f"无法读取候选 JSON {path}：{exc}") from exc
-    return Snapshot.from_dict(payload)
+    return _load_snapshot(payload)
 
 
 def _select_candidates(snapshot: Snapshot, rec_ids: list[str]) -> list[Candidate]:
@@ -2762,15 +2785,30 @@ def _validate_term_groups(groups: Any, name: str) -> None:
         raise UsageError(f"{name} 必须是非空字符串组的数组")
 
 
+def _normalize_concepts(groups: list[list[str]]) -> list[list[str]]:
+    return [list(group) for group in dict.fromkeys(
+        tuple(dict.fromkeys(term.strip() for term in group)) for group in groups
+    )]
+
+
 def _facet_value(value: str | None) -> str | None:
     normalized = unicodedata.normalize("NFKC", value or "").casefold()
     return " ".join(normalized.split()) or None
 
 
+def _facet_label(value: str | None) -> str | None:
+    normalized = _facet_value(value)
+    return "@Unknown" if normalized == "@unknown" else normalized
+
+
+def _facet_selector(value: str) -> str | None:
+    return "@unknown" if value == "@unknown" else _facet_label(value)
+
+
 def _passes_facets(record: Record, rules: ScreeningRules) -> bool:
-    if rules.work_types and (_facet_value(record.work_type) or "@unknown") not in rules.work_types:
+    if rules.work_types and (_facet_label(record.work_type) or "@unknown") not in rules.work_types:
         return False
-    if rules.journals and (_facet_value(record.venue) or "@unknown") not in rules.journals:
+    if rules.journals and (_facet_label(record.venue) or "@unknown") not in rules.journals:
         return False
     return rules.ancillary == "any" or _is_ancillary(record) == (rules.ancillary == "only")
 
@@ -2831,7 +2869,7 @@ def _screening_plan(snapshot: Snapshot, rules: ScreeningRules) -> tuple[Screenin
         value = getattr(rules, name)
         if not _strings(value) or any(not _facet_value(item) for item in value):
             raise UsageError(f"{name} 必须是非空字符串数组")
-        facets[name] = sorted({item for item in map(_facet_value, value) if item is not None})
+        facets[name] = sorted({item for item in map(_facet_selector, value) if item is not None})
     if rules.concepts is not None:
         _validate_term_groups(rules.concepts, "concepts")
         concepts = rules.concepts
@@ -2839,9 +2877,7 @@ def _screening_plan(snapshot: Snapshot, rules: ScreeningRules) -> tuple[Screenin
         concepts = snapshot.plan.concepts
     else:
         concepts = snapshot.legacy_coverage["filters"].get("concepts", []) if snapshot.legacy_coverage else []
-    concepts = [list(group) for group in dict.fromkeys(
-        tuple(dict.fromkeys(term.strip() for term in group)) for group in concepts
-    )]
+    concepts = _normalize_concepts(concepts)
     rules = replace(rules, concepts=concepts, work_types=facets["work_types"], journals=facets["journals"],
                     require=[list(group) for group in rules.require], exclude=list(rules.exclude))
     return rules, QueryPlan(snapshot.plan.queries if snapshot.plan else [], [],
@@ -2853,27 +2889,29 @@ def _usable_groups(groups: list[list[str]]) -> bool:
     return any(_compile_term(_split_field_term(term)[1]) for group in groups for term in group)
 
 
-def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules) -> ScreeningResult:
+def _screen_snapshot(snapshot: Snapshot, rules: ScreeningRules, content_version: str | None = None) -> ScreeningResult:
     rules, plan = _screening_plan(snapshot, rules)
     ranks_available = bool(snapshot.records) and all(item.record.retrieval_hits for item in snapshot.records)
     if rules.sort in ("rrf", "hybrid") and snapshot.records and not ranks_available:
         raise UsageError("逐查询排名证据不完整，请选 --sort bm25 或 citations/year/relevance")
     faceted = [item for item in snapshot.records if _passes_facets(item.record, rules)]
-    by_record = {id(item.record): item for item in faceted}
-    filtered, stats, missing, missing_failed, passed_exclude = _theme_filter(
+    themes = _theme_filter(
         [item.record for item in faceted], rules.require, rules.exclude,
     )
+    passed = [faceted[position] for position in themes.passed_require]
+    filtered = [item.record for item in passed]
     ranked, truncated = _rank_and_limit(filtered, plan)
     candidates = []
     for index, record in ranked:
         if plan.sort in FETCH_SORT_CHOICES and (record.ranking_score is not None or record.ranking_evidence):
             record = replace(record, ranking_score=None, ranking_evidence={})
-        candidates.append(Candidate(by_record[id(filtered[index])].rec_id, record))
+        candidates.append(Candidate(passed[index].rec_id, record))
     groups = _ranking_groups(plan)
     groups_usable = _usable_groups(groups)
-    return ScreeningResult(snapshot, rules, groups, groups_usable, filtered, stats,
-                           missing, missing_failed, ranks_available, candidates, truncated, snapshot.content_version,
-                           [by_record[id(record)] for record in passed_exclude])
+    return ScreeningResult(snapshot, rules, groups, groups_usable, filtered, themes.stats,
+                           themes.abstract_missing, themes.abstract_missing_failed_require, ranks_available,
+                           candidates, truncated, content_version or snapshot.content_version,
+                           [faceted[position] for position in themes.passed_exclude])
 
 
 DIGEST_MAX_BYTES = 16 * 1024
@@ -2950,7 +2988,11 @@ class ScreeningResult:
 
     def _head(self, view: str) -> dict[str, Any]:
         return {"view": view, "snapshot_id": self.snapshot.snapshot_id,
-                "content_version": self.content_version}
+                "content_version": self.content_version, "rules_version": self.rules_version}
+
+    @property
+    def rules_version(self) -> str:
+        return _payload_hash(asdict(self.rules))
 
     def _review_bucket(self, record: Record, matched_count: int) -> tuple[str, list[str]]:
         return _review_bucket(record, matched_count, len(self.groups) if self.groups_usable else 0)
@@ -3034,8 +3076,8 @@ class ScreeningResult:
             "facets": {
                 "collection": "passed_require",
                 "years": _facet_counts(str(r.year) if r.year is not None else None for r in self.filtered),
-                "types": _facet_counts(_facet_value(r.work_type) for r in self.filtered),
-                "journals": _facet_counts(_facet_value(r.venue) for r in self.filtered),
+                "types": _facet_counts(_facet_label(r.work_type) for r in self.filtered),
+                "journals": _facet_counts(_facet_label(r.venue) for r in self.filtered),
                 "ancillary": {"yes": ancillary, "no": len(self.filtered) - ancillary},
                 "concepts": {"group_count": len(self.groups), "per_group": by_group, **concepts},
             },
@@ -3059,7 +3101,7 @@ class ScreeningResult:
 
     def _cursor_signature(self, view: str, ids: list[str] | None = None, *, bucket: str | None = None) -> str:
         return _payload_hash({
-            "snapshot": self.content_version, "rules": asdict(self.rules), "view": view, "ids": ids,
+            "snapshot": self.content_version, "rules": self.rules_version, "view": view, "ids": ids,
             **({"bucket": bucket} if bucket is not None else {}),
         })
 
@@ -3533,7 +3575,7 @@ def _run_snapshot_enrichment(args: argparse.Namespace, cwd: Path, source: Path, 
         raise UsageError("派生快照需要与 --from-json 不同的输出文件")
     _check_output_paths([target], args.overwrite)
     rules = _screening_cli_rules(args)
-    snapshot = _read_snapshot(source)
+    snapshot, _ = _read_snapshot(source)
     enriched = SearchClient(Config(), http, retry=policy).enrich_snapshot(
         snapshot, args.record_ids, budget=args.enrich_budget, rules=rules,
     )
@@ -3567,7 +3609,8 @@ def _run_snapshot(args: argparse.Namespace, cwd: Path, http: Http, policy: Retry
     if view == "manifest" and (args.page_size is not None or args.cursor is not None):
         raise UsageError("--page-size 和 --cursor 需要 Digest 或详情视图")
     rules = _screening_cli_rules(args)
-    result = _read_snapshot(path).screen(rules)
+    snapshot, content_version = _read_snapshot(path)
+    result = _screen_snapshot(snapshot, rules, content_version)
     if view == "manifest":
         payload = result.manifest()
     elif view == "digest":
