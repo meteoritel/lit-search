@@ -52,8 +52,12 @@ jobs:
 
   build-macos:
     needs: verify-tag
-    runs-on: macos-latest
+    # 固定使用 macOS 15 arm64 runner（官方计划弃用日 2027-08-02，退役日 2027-11-29）
+    runs-on: macos-15
     timeout-minutes: 20
+    env:
+      # 强制使用 uv 托管的 python-build-standalone（libpython3.12.dylib），避免打包系统 Python.framework 时触发签名校验失败
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3

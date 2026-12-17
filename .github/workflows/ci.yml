@@ -48,7 +48,8 @@ jobs:
 
   check-macos:
     if: ${{ !inputs.skip_macos }}
-    runs-on: macos-latest
+    # 固定使用 macOS 15 arm64 runner（官方计划弃用日 2027-08-02，退役日 2027-11-29）
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
