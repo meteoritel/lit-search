@@ -6,6 +6,7 @@ import math
 import pytest
 
 import litsearch
+import litsearch.providers as providers
 from conftest import load_fixture, make_http, make_plan
 
 
@@ -175,7 +176,7 @@ def test_ancillary_penalty_only_changes_final_score(sort, expected):
 
 
 def test_final_sort_preserves_remote_requests_and_candidate_identities(monkeypatch):
-    monkeypatch.setattr(litsearch, "CROSSREF_PAGE_SIZE", 1)
+    monkeypatch.setattr(providers, "CROSSREF_PAGE_SIZE", 1)
     pages = [json.dumps({"message": {"total-results": 2, "next-cursor": "next", "items": [record]}}).encode()
              for record in [item("10.1/a", "Protist alpha", 10), item("10.1/b", "Protist beta", 1)]]
     requests = None

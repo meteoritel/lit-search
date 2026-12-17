@@ -31,8 +31,8 @@ def run_cli(argv, responses, tmp_path, monkeypatch, key="test-key"):
         monkeypatch.setenv("OPENALEX_API_KEY", key)
     http, opener = make_http(responses)
     sleeps = SleepRecorder()
-    args = litsearch.build_parser().parse_args(argv)
-    code = litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), sleeps)
+    args = litsearch.cli.build_parser().parse_args(argv)
+    code = litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), sleeps)
     return code, opener, sleeps
 
 
@@ -55,7 +55,7 @@ def test_empty_mixed_sources_keep_json_and_stderr_diagnostics_in_sync(tmp_path, 
     europepmc = b'{"hitCount":0,"resultList":{"result":[]}}'
     code, opener, _ = run_cli(["q", "--source", "crossref,europepmc", "--limit", "1",
                               "--language", "en", "--stdout"],
-                             [crossref, europepmc], tmp_path, monkeypatch, key=None)
+                             {"crossref": [crossref], "europepmc": [europepmc]}, tmp_path, monkeypatch, key=None)
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert code == 0
@@ -95,30 +95,30 @@ def test_explain_resolves_output_directory_without_filesystem_side_effects(
 
 
 def test_source_cli_forces_utf8_even_with_cp936_defaults(tmp_path):
-    source = Path(litsearch.__file__).resolve()
     env = dict(os.environ, PYTHONIOENCODING="cp936", PYTHONUTF8="0")
-    process = subprocess.run([sys.executable, str(source), "--不存在的参数"],
+    process = subprocess.run([sys.executable, "-m", "litsearch", "--不存在的参数"],
                              cwd=tmp_path, env=env, capture_output=True)
-    assert process.returncode == litsearch.EXIT_ARGS
+    assert process.returncode == litsearch.models.EXIT_ARGS
     assert "不存在的参数" in process.stderr.decode("utf-8", errors="strict")
-    explanation = subprocess.run([sys.executable, str(source), "海洋细菌", "--explain"],
+    explanation = subprocess.run([sys.executable, "-m", "litsearch", "海洋细菌", "--explain"],
                                  cwd=tmp_path, env=env, capture_output=True, check=True)
     assert json.loads(explanation.stdout.decode("utf-8"))["plan"]["queries"] == ["海洋细菌"]
 
 
 @pytest.mark.parametrize("encoding", [None, "cp936"])
 def test_csv_stdout_matches_file_bytes_without_blank_records(tmp_path, encoding):
-    source = Path(litsearch.__file__).resolve()
+    source = Path(litsearch.__file__).resolve().parent.parent
     body = json.dumps({"message": {"total-results": 1, "items": [{
         "DOI": "10.1000/csv", "title": ['A "marine", 海洋 paper'],
         "container-title": ['Marine "Journal",\nLetters'],
     }]}}).encode()
     script = f"""
 import io, sys
-sys.path.insert(0, {str(source.parent)!r})
+sys.path.insert(0, {str(source)!r})
 import litsearch
+import litsearch.cli as cli
 transport = litsearch.Http(opener=lambda request, timeout: io.BytesIO({body!r}), polite=0)
-litsearch.Http = lambda: transport
+cli.Http = lambda: transport
 raise SystemExit(litsearch.main(sys.argv[1:]))
 """
     env = dict(os.environ, PYTHONUTF8="0")
@@ -161,11 +161,11 @@ def test_output_target_errors_are_precise_and_precede_network(
         parent.write_text("previous", encoding="utf-8")
         path = parent / "result.md"
     http, opener = make_http([])
-    monkeypatch.setattr(litsearch, "Http", lambda: http)
+    monkeypatch.setattr("litsearch.cli.Http", lambda: http)
     argv = ["q", "--source", "crossref", "--output", str(path)]
     if overwrite:
         argv.append("--overwrite")
-    assert litsearch.main(argv) == litsearch.EXIT_ARGS
+    assert litsearch.main(argv) == litsearch.models.EXIT_ARGS
     captured = capsys.readouterr()
     assert expected in captured.err
     assert str(path if target_kind != "parent_file" else path.parent) in captured.err
@@ -183,35 +183,35 @@ def test_output_target_errors_are_precise_and_precede_network(
 # --------------------------------------------------------------------------- #
 
 def test_main_rejects_unknown_flag():
-    assert litsearch.main(["--bogus"]) == litsearch.EXIT_ARGS
+    assert litsearch.main(["--bogus"]) == litsearch.models.EXIT_ARGS
 
 
 def test_main_requires_a_query():
-    assert litsearch.main([]) == litsearch.EXIT_ARGS
+    assert litsearch.main([]) == litsearch.models.EXIT_ARGS
 
 
 def test_main_returns_config_error_without_a_key():
-    assert litsearch.main(["query"]) == litsearch.EXIT_CONFIG
+    assert litsearch.main(["query"]) == litsearch.models.EXIT_CONFIG
 
 
 def test_main_returns_arg_error_for_unknown_source():
-    assert litsearch.main(["query", "--source", "pubmed"]) == litsearch.EXIT_ARGS
+    assert litsearch.main(["query", "--source", "pubmed"]) == litsearch.models.EXIT_ARGS
 
 
 def test_main_maps_network_error_to_exit_code(monkeypatch, capsys):
     http, _ = make_http([400])
-    monkeypatch.setattr(litsearch, "Http", lambda: http)
-    assert litsearch.main(["query", "--source", "crossref"]) == litsearch.EXIT_NET
+    monkeypatch.setattr("litsearch.cli.Http", lambda: http)
+    assert litsearch.main(["query", "--source", "crossref"]) == litsearch.models.EXIT_NET
     assert "[error]" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("spec", ["", " ", ", ,"])
 @pytest.mark.parametrize("option", ["--require", "--concept"])
 def test_empty_group_is_rejected_before_network(spec, option, tmp_path):
-    args = litsearch.build_parser().parse_args(["q", option, spec, "--stdout"])
+    args = litsearch.cli.build_parser().parse_args(["q", option, spec, "--stdout"])
     http, opener = make_http([])
     with pytest.raises(litsearch.UsageError, match=option.removeprefix("--")):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
     assert opener.urls == []
 
 
@@ -220,7 +220,7 @@ def test_empty_exclude_is_a_noop(spec, tmp_path, monkeypatch, capsys):
     code, _, _ = run_cli(["q", "--source", "crossref", "--exclude", spec, "--stdout"],
                          [load_fixture("crossref_page1.json")], tmp_path, monkeypatch, key=None)
     payload = json.loads(capsys.readouterr().out)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert payload["filters"]["exclude"] == []
     assert payload["filter_stats"]["before"] == payload["filter_stats"]["after"]
 
@@ -228,14 +228,14 @@ def test_empty_exclude_is_a_noop(spec, tmp_path, monkeypatch, capsys):
 def test_strict_explain_reports_capabilities_but_search_rejects_before_network(tmp_path, capsys):
     http, opener = make_http([])
     argv = ["q", "--source", "crossref", "--institution", "Institute", "--strict-filters"]
-    args = litsearch.build_parser().parse_args([*argv, "--explain"])
-    assert litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == litsearch.EXIT_OK
+    args = litsearch.cli.build_parser().parse_args([*argv, "--explain"])
+    assert litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == litsearch.models.EXIT_OK
     explanation = json.loads(capsys.readouterr().out)
     assert explanation["sources"][0]["filter_execution"]["institution"] == "unsupported"
     assert explanation["diagnostics"][0]["code"] == "unsupported_filter"
-    args = litsearch.build_parser().parse_args(argv)
+    args = litsearch.cli.build_parser().parse_args(argv)
     with pytest.raises(litsearch.UsageError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
     assert opener.urls == []
 
 
@@ -245,7 +245,7 @@ def test_missing_title_warning_is_shared_by_json_and_stderr(tmp_path, monkeypatc
                          tmp_path, monkeypatch, key=None)
     captured = capsys.readouterr()
     warning = next(d for d in json.loads(captured.out)["diagnostics"] if d["field"] == "title")
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert warning["message"] in captured.err
 
 
@@ -258,7 +258,7 @@ def test_run_writes_markdown_and_doi_list(tmp_path, monkeypatch):
         ["marine protist grazing", "--limit", "3", "--title", "Test List"],
         [load_fixture("openalex_page1.json"), load_fixture("openalex_page2.json")],
         tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
 
     out_dir = tmp_path / "output"
     md_files = list(out_dir.glob("*.md"))
@@ -298,7 +298,7 @@ def test_run_honours_max_results(tmp_path, monkeypatch, capsys):
     code, _, _ = run_cli(["q", "--limit", "2", "--max-results", "1"],
                          [load_fixture("openalex_page1.json")],
                          tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert "--max-results" in capsys.readouterr().err
     markdown = next((tmp_path / "output").glob("*.md")).read_text(encoding="utf-8")
     assert "过滤后保留 **1 篇**" in markdown
@@ -320,10 +320,10 @@ def test_run_require_is_applied_after_merge_not_per_source(tmp_path, monkeypatch
     code, _, _ = run_cli(
         ["q", "--source", "openalex,crossref", "--limit", "3",
          "--require", "grazing", "--title", "Filtered"],
-        [load_fixture("openalex_page1.json"), load_fixture("openalex_page2.json"),
-         load_fixture("crossref_page1.json")],
+        {"openalex": [load_fixture("openalex_page1.json"), load_fixture("openalex_page2.json")],
+         "crossref": [load_fixture("crossref_page1.json")]},
         tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     markdown = next((tmp_path / "output").glob("*.md")).read_text(encoding="utf-8")
     assert "Marine protist grazing on bacteria" in markdown
     assert "Nanoflagellate bacterivory" not in markdown
@@ -335,7 +335,7 @@ def test_run_require_is_applied_after_merge_not_per_source(tmp_path, monkeypatch
 def test_run_stdout_prints_json_and_writes_nothing(tmp_path, monkeypatch, capsys):
     code, _, _ = run_cli(["q", "--limit", "1", "--stdout"],
                          [load_fixture("openalex_page1.json")], tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     payload = json.loads(capsys.readouterr().out)
     assert payload["count"] == 1
     assert payload["results"][0]["doi"] == "10.1000/aaa"
@@ -346,7 +346,7 @@ def test_run_stdout_prints_json_and_writes_nothing(tmp_path, monkeypatch, capsys
 def test_run_stdout_format_md_gives_a_markdown_table(tmp_path, monkeypatch, capsys):
     code, _, _ = run_cli(["q", "--limit", "1", "--stdout", "--stdout-format", "md"],
                          [load_fixture("openalex_page1.json")], tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     out = capsys.readouterr().out
     assert out.startswith("# q")
     assert "| 年份 |" in out
@@ -356,13 +356,13 @@ def test_run_stdout_format_md_gives_a_markdown_table(tmp_path, monkeypatch, caps
 def test_run_stdout_format_doi_gives_bare_dois(tmp_path, monkeypatch, capsys):
     code, _, _ = run_cli(["q", "--limit", "1", "--stdout", "--stdout-format", "doi"],
                          [load_fixture("openalex_page1.json")], tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert capsys.readouterr().out.strip() == "10.1000/aaa"
 
 
 def test_run_stdout_format_needs_stdout(tmp_path):
     with pytest.raises(litsearch.UsageError):
-        litsearch.run(litsearch.build_parser().parse_args(["q", "--stdout-format", "md"]),
+        litsearch.cli.run(litsearch.cli.build_parser().parse_args(["q", "--stdout-format", "md"]),
                       tmp_path, litsearch.Http(), litsearch.RetryPolicy(), SleepRecorder())
 
 
@@ -373,17 +373,17 @@ def test_run_rejects_an_unknown_output_suffix_before_any_request(tmp_path):
     若顺序反了，读到的会是 ConfigError（退出码 3）而不是 UsageError（退出码 2）。
     """
     http, opener = make_http([])                     # 空队列：一旦发请求就会报错
-    args = litsearch.build_parser().parse_args(["q", "--output", str(tmp_path / "a.txt")])
+    args = litsearch.cli.build_parser().parse_args(["q", "--output", str(tmp_path / "a.txt")])
     with pytest.raises(litsearch.UsageError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
     assert opener.urls == []
 
 
 def test_run_rejects_a_reversed_year_range_before_any_request(tmp_path):
     http, opener = make_http([])
-    args = litsearch.build_parser().parse_args(["q", "--year", "2026-2021"])
+    args = litsearch.cli.build_parser().parse_args(["q", "--year", "2026-2021"])
     with pytest.raises(litsearch.UsageError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
     assert opener.urls == []
 
 
@@ -396,10 +396,10 @@ def test_run_filename_uses_the_first_query_when_no_title(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("extra", [("--output", "x.md"), ("--doi-list", "x.txt")])
 def test_run_stdout_conflicts_with_file_output(tmp_path, extra):
-    args = litsearch.build_parser().parse_args(["q", "--stdout", *extra])
+    args = litsearch.cli.build_parser().parse_args(["q", "--stdout", *extra])
     http, opener = make_http([])
     with pytest.raises(litsearch.UsageError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
     assert opener.urls == []
 
 
@@ -433,10 +433,10 @@ def test_run_honours_project_local_litsearch_toml(tmp_path, monkeypatch):
 
 
 def test_run_unknown_preset_is_a_config_error(tmp_path):
-    args = litsearch.build_parser().parse_args(["q", "--preset", "nope"])
+    args = litsearch.cli.build_parser().parse_args(["q", "--preset", "nope"])
     http, _ = make_http([])
     with pytest.raises(litsearch.ConfigError, match="nope"):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
 
 
 def test_run_expands_a_preset_from_project_local_toml(tmp_path, monkeypatch):
@@ -446,16 +446,16 @@ def test_run_expands_a_preset_from_project_local_toml(tmp_path, monkeypatch):
     code, opener, _ = run_cli(["--preset", "marine"],
                               [load_fixture("openalex_page1.json")],
                               tmp_path, monkeypatch, key=None)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert "search=preset+query" in opener.urls[0]
 
 
 def test_run_propagates_network_errors(tmp_path, monkeypatch):
     http, _ = make_http([400])
-    args = litsearch.build_parser().parse_args(["q", "--limit", "2"])
+    args = litsearch.cli.build_parser().parse_args(["q", "--limit", "2"])
     monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
     with pytest.raises(litsearch.NetworkError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
 
 
 def test_run_no_doi_list_skips_doi_file_and_conflicts_with_stdout(tmp_path, monkeypatch):
@@ -463,14 +463,14 @@ def test_run_no_doi_list_skips_doi_file_and_conflicts_with_stdout(tmp_path, monk
     code, _, _ = run_cli(
         ["q", "--limit", "2", "--output", str(out_json), "--no-doi-list"],
         [load_fixture("openalex_page1.json")], tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert out_json.is_file()
     assert not (tmp_path / "only.doi.txt").exists()
 
     http, _ = make_http([])
     for conflict in (["q", "--stdout", "--no-doi-list"], ["q", "--explain", "--no-doi-list"]):
         with pytest.raises(litsearch.UsageError):
-            litsearch.run(litsearch.build_parser().parse_args(conflict),
+            litsearch.cli.run(litsearch.cli.build_parser().parse_args(conflict),
                           tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
 
 
@@ -479,14 +479,14 @@ def test_explain_reports_per_source_query_count(tmp_path, monkeypatch, capsys):
         ["--concept", "A,B", "--concept", "C,D", "--concept", "E,F",
          "--source", "openalex,crossref", "--explain"],
         [], tmp_path, monkeypatch)
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     payload = json.loads(capsys.readouterr().out)
     counts = {item["source"]: item["query_count"] for item in payload["sources"]}
     assert counts == {"openalex": 2, "crossref": 3}
 
 
 def test_help_is_self_sufficient_for_agents_without_docs(capsys):
-    assert litsearch.main(["--help"]) == litsearch.EXIT_OK
+    assert litsearch.main(["--help"]) == litsearch.models.EXIT_OK
     help_text = capsys.readouterr().out
     assert "OpenAlex + Crossref + Europe PMC" in help_text
     for expected in ("OPENALEX_API_KEY", "crossref", "europepmc", "退出码", "--list-presets", "不做自动翻译"):
@@ -501,13 +501,13 @@ def test_list_presets_reports_config_and_redacts_keys(tmp_path, monkeypatch, cap
     )
     code, _, _ = run_cli(["--list-presets"], [], tmp_path, monkeypatch, key=None)
     text = capsys.readouterr().out
-    assert code == litsearch.EXIT_OK
+    assert code == litsearch.models.EXIT_OK
     assert "wnp" in text and "已配置" in text
     assert "secret-oa-key" not in text
 
     code_json, _, _ = run_cli(["--list-presets", "--stdout"], [], tmp_path, monkeypatch, key=None)
     payload = json.loads(capsys.readouterr().out)
-    assert code_json == litsearch.EXIT_OK
+    assert code_json == litsearch.models.EXIT_OK
     assert payload["sources"]["openalex"]["key_configured"] is True
     assert "wnp" in payload["presets"]
     assert "secret-oa-key" not in json.dumps(payload)
@@ -515,5 +515,20 @@ def test_list_presets_reports_config_and_redacts_keys(tmp_path, monkeypatch, cap
     http, _ = make_http([])
     for conflict in (["q", "--list-presets"], ["--list-presets", "--explain"], ["--list-presets", "--preset", "wnp"]):
         with pytest.raises(litsearch.UsageError):
-            litsearch.run(litsearch.build_parser().parse_args(conflict),
+            litsearch.cli.run(litsearch.cli.build_parser().parse_args(conflict),
                           tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+
+
+def test_workbench_selection_can_be_reproduced_by_cli(tmp_path, monkeypatch, capsys):
+    body = {"message": {"total-results": 3, "items": [
+        {"DOI": "10.1/right", "title": ["Marine bacteria"], "abstract": "Bacteria at sea"},
+        {"DOI": "10.1/other", "title": ["Marine bacteria"], "abstract": "In a tank"},
+        {"DOI": "10.1/missing", "title": ["Marine at sea"]},
+    ]}}
+    code, _, _ = run_cli(
+        ["--source", "crossref", "--sort", "hybrid", "--local-text=sea", "--has-abstract",
+         "--only-a", "--stdout", "--", "marine bacteria"],
+        [json.dumps(body).encode()], tmp_path, monkeypatch,
+    )
+    assert code == 0
+    assert [record["doi"] for record in json.loads(capsys.readouterr().out)["results"]] == ["10.1/right"]

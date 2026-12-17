@@ -1,8 +1,8 @@
 # litsearch
 
-多源文献检索工具，提供 CLI 和 Python 调用入口。支持 OpenAlex、Crossref、Europe PMC，统一合并、补摘要、过滤和排序，输出 Markdown、JSON、CSV 或供 Zotero 导入的 DOI 列表。
+多源文献检索工具，提供本地浏览器工作台、CLI 和 Python 接口。支持 OpenAlex、Crossref、Europe PMC，统一合并、补摘要、过滤和排序，输出 Markdown、JSON、CSV 或供 Zotero 导入的 DOI 列表。
 
-Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求 Python 3.12+，运行时仅使用标准库。默认检索来源为 OpenAlex，默认按被引数排序。
+Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求 Python 3.12+，运行时仅使用标准库。浏览器默认用免 Key 来源和综合相关度排序。CLI 默认检索 OpenAlex，按被引数排序。
 
 项目面向以英文术语组织的文献检索，**不支持中文数据库接入、中文分词与中英自动翻译**；中文主题请先整理为英文词或 `--concept` 概念组。CLI 中文提示、UTF-8 输入输出与中文路径均受支持。详见[检索范围](docs/usage.md#检索范围)。
 
@@ -12,26 +12,35 @@ Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求
 
 ### Windows x64 便携版（推荐）
 
-下载 `litsearch-<版本>-windows-x64.zip`，完整解压并进入其中的 `litsearch` 文件夹，在 PowerShell 中运行：
+完整解压 `litsearch-<版本>-windows-x64.zip`，打开其中的 `litsearch` 文件夹。请将两个程序和 `_internal/` 放在一起。
 
-```powershell
-.\litsearch.exe --version
-.\litsearch.exe --help
-.\litsearch.exe "marine bacteria" --source crossref --limit 10 --stdout
-```
+**用浏览器查文献**
 
-便携版无需安装 Python。请保留 `litsearch.exe` 与 `_internal` 的相对位置；该程序通过终端传入参数使用。配置和默认 `output/` 目录以调用时的当前目录为准，详见下文。
+1. 双击 `litsearch-ui.exe`。默认浏览器会打开 [本地工作台](http://127.0.0.1:18421/)，无需安装 Python。
+2. 输入 `marine bacteria`，点击“检索”。Crossref 与 Europe PMC 可直接使用。需要 OpenAlex 时点击来源名称填写 Key。
+3. 点击摘要展开阅读。筛选后可复制全部 DOI 到 Zotero，或从“导出”下载完整快照供下次继续。
+4. 使用右上角“退出程序”结束运行。升级时解压新版本即可继续使用保存在用户目录的设置。
 
-更新时将新版本解压到新目录，再迁移自己的配置。ZIP 中只附带 `.env.example`，可复制为 `.env` 后填写凭据。
+**用终端或 AI Agent 查文献**
 
-### 安装 wheel 中的 CLI
+在便携目录打开 PowerShell，执行以下命令。
+
+~~~powershell
+.\litsearch.exe "marine bacteria" --source crossref --limit 10 --sort hybrid --stdout
+.\litsearch.exe "marine bacteria" --source crossref --save-snapshot candidates.json
+.\litsearch.exe --from-json candidates.json --view digest
+~~~
+
+可把 `candidates.json` 拖进工作台。CLI 从调用目录发现项目配置，图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`。如使用这些文件，升级时一并复制。详见[工作台与配置](docs/usage.md#本地文献工作台)。
+
+### 用 wheel 安装工作台和 CLI
 
 下载 Release 中的 `litsearch-<版本>-py3-none-any.whl`。已安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时，在下载目录将命令安装到独立工具环境；将下面的 `<版本>` 替换为下载文件名中的版本：
 
 ```shell
 uv tool install --python 3.12 ./litsearch-<版本>-py3-none-any.whl
 litsearch --version
-litsearch --help
+litsearch-ui
 ```
 
 若终端找不到 `litsearch`，执行 `uv tool update-shell` 后重新打开终端。
@@ -58,19 +67,20 @@ python3 -m venv .venv
 
 请使用本仓库 Release 中的 wheel 安装。
 
-### 直接运行源码
+### 从源码运行
 
-开发或需要直接运行单文件时，可克隆仓库：
+克隆仓库后可用 uv 运行标准包。
 
 ```shell
 git clone https://github.com/meteoritel/lit-search.git
 cd lit-search
-python src/litsearch.py --help
+uv run --locked python -m litsearch --help
+uv run --locked python -m litsearch.ui
 ```
 
-`src/litsearch.py` 可单独复制运行。下文的 `litsearch` 也可替换为 `.\litsearch.exe`、`python src/litsearch.py` 或虚拟环境中的命令路径。
+安装后，以下命令中的 `litsearch` 也可替换为 `.\litsearch.exe` 或 `python -m litsearch`。
 
-## 第一次检索
+## CLI 第一次检索
 
 默认来源为 `openalex`（需要 API key）；**零配置试用**请显式指定免 key 的 `--source crossref` 或 `--source europepmc`：
 

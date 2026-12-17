@@ -76,7 +76,7 @@ def run_example(litsearch, directory):
         return dict(rec_id=rec_id, decision=decision, tier=tier,
                     reason_code=reason_code, evidence_quote=evidence_quote)
 
-    with chdir(directory), patch.object(litsearch, "Http", return_value=transport):
+    with chdir(directory), patch.object(litsearch.cli, "Http", return_value=transport):
         preflight = json.loads(invoke(*QUERY, "--explain"))
         assert preflight["sources"][0]["query_count"] == 2
         assert Path(invoke(*QUERY, "--save-snapshot", "candidates.json").strip()).is_file()

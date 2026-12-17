@@ -7,7 +7,9 @@ import json
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any, Sequence
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -47,13 +49,42 @@ class FakeOpener:
         if not self.remaining:
             raise AssertionError(f"未预期的额外请求：{req.full_url}")
         item = self.remaining.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        if isinstance(item, int):
-            raise urllib.error.HTTPError(
-                req.full_url, item, f"HTTP {item}", {}, io.BytesIO(b"")
-            )
-        return FakeResponse(item)
+        return respond(req, item)
+
+
+def respond(req, item):
+    if callable(item):
+        item = item()
+    if isinstance(item, BaseException):
+        raise item
+    if isinstance(item, int):
+        raise urllib.error.HTTPError(req.full_url, item, f"HTTP {item}", {}, io.BytesIO(b""))
+    return FakeResponse(item)
+
+
+class RouterOpener:
+    """每个来源有独立的响应队列。等待同步点时释放队列锁。"""
+
+    hosts = {"api.crossref.org": "crossref", "www.ebi.ac.uk": "europepmc", "api.openalex.org": "openalex"}
+
+    def __init__(self, **routes):
+        self.lock = Lock()
+        self.routes = routes
+        self.urls = []
+
+    @property
+    def remaining(self):
+        with self.lock:
+            return [response for queue in self.routes.values() for response in queue]
+
+    def __call__(self, req, timeout=None):
+        source = self.hosts[urlsplit(req.full_url).hostname]
+        with self.lock:
+            self.urls.append(req.full_url)
+            if not self.routes.get(source):
+                raise AssertionError(f"未预期的额外请求：{source}")
+            item = self.routes[source].pop(0)
+        return respond(req, item)
 
 
 @dataclass
@@ -64,8 +95,8 @@ class SleepRecorder:
         self.calls.append(seconds)
 
 
-def make_http(responses: Sequence[Any]) -> tuple[litsearch.Http, FakeOpener]:
-    opener = FakeOpener(responses)
+def make_http(responses: Sequence[Any] | dict) -> tuple[litsearch.Http, FakeOpener | RouterOpener]:
+    opener = RouterOpener(**responses) if isinstance(responses, dict) else FakeOpener(responses)
     return litsearch.Http(opener=opener, polite=0), opener
 
 
@@ -75,9 +106,9 @@ def epmc_body(items: Sequence[Any]) -> bytes:
 
 def run_cli_ok(tmp_path: Path, *argv: str, responses: Sequence[Any] = ()) -> list[str]:
     http, opener = make_http(responses)
-    args = litsearch.build_parser().parse_args(argv)
-    code = litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
-    assert code == litsearch.EXIT_OK
+    args = litsearch.cli.build_parser().parse_args(argv)
+    code = litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
+    assert code == litsearch.models.EXIT_OK
     return opener.urls
 
 

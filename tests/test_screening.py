@@ -43,7 +43,7 @@ def test_screening_preserves_each_candidate_id_for_shared_record():
     snapshot = litsearch.Snapshot(
         records=[litsearch.Candidate("first", record), litsearch.Candidate("second", record)],
         snapshot_id="a" * 32, plan=litsearch.QueryPlan(["protist"], ["crossref"]),
-        queries=[], merge_stats=litsearch.MergeStats(), diagnostics=[],
+        queries=[], merge_stats=litsearch.models.MergeStats(), diagnostics=[],
     )
     result = snapshot.screen(litsearch.ScreeningRules(require=[["title:protist"]]))
     for page in (result.digest(), result.digest(bucket="B")):
@@ -73,7 +73,7 @@ def test_snapshot_cursor_rejects_updated_record_content():
             litsearch.Candidate("second", litsearch.Record(title="Second", citation_count=1)),
         ],
         snapshot_id="a" * 32, plan=litsearch.QueryPlan(["topic"], ["crossref"]),
-        queries=[], merge_stats=litsearch.MergeStats(), diagnostics=[],
+        queries=[], merge_stats=litsearch.models.MergeStats(), diagnostics=[],
     )
     snapshot = litsearch.Snapshot.from_dict(snapshot.to_dict())
     first = snapshot.screen().digest(page_size=1)
@@ -140,8 +140,8 @@ def legacy_result():
                               source_id="10.10/a")
     result = litsearch.SearchResult([record], litsearch.Report(
         litsearch.QueryPlan(["coastal"], ["crossref"]), [("crossref · coastal", 20)],
-        litsearch.MergeStats(total_in=10, total_out=10),
-        litsearch.FilterStats(before=10, excluded=4, passed_exclude=6, after=4),
+        litsearch.models.MergeStats(total_in=10, total_out=10),
+        litsearch.models.FilterStats(before=10, excluded=4, passed_exclude=6, after=4),
         truncated=3, generated="2026-11-09",
     )).to_dict()
     result["version"] = "0.4.0"

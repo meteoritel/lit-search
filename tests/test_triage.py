@@ -23,7 +23,7 @@ def save_snapshot(tmp_path, *records):
         plan=litsearch.QueryPlan(["protist"], ["crossref"],
                                  concepts=[["title:protist"], ["abstract:time series"]]),
         queries=[],
-        merge_stats=litsearch.MergeStats(total_in=len(records), total_out=len(records)),
+        merge_stats=litsearch.models.MergeStats(total_in=len(records), total_out=len(records)),
         diagnostics=[],
     )
     path = tmp_path / "candidates.json"
@@ -113,7 +113,7 @@ def test_targeted_enrichment_uses_selected_budget_and_reopens_positive_and_negat
     details = enriched.details(["r1"])["records"][0]
     assert (details["abstract"], details["abstract_source"]) == ("A time series in Daya Bay.", "europepmc")
 
-    replay = subprocess.run([sys.executable, litsearch.__file__, "--from-json", enriched_path.name, *screen],
+    replay = subprocess.run([sys.executable, "-m", "litsearch", "--from-json", enriched_path.name, *screen],
                             cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", check=True)
     assert [row["rec_id"] for row in json.loads(replay.stdout)["records"]] == ["r1"]
     assert cli(tmp_path, "--from-json", enriched_path.name, "--view", "digest", "--bucket", "B") == []
@@ -141,7 +141,7 @@ def test_enrichment_keeps_source_and_destination_intact_until_a_retry_succeeds(t
 
     def run(args, transport=http, retry=None):
         policy = retry if retry is not None else litsearch.RetryPolicy()
-        return litsearch.run(litsearch.build_parser().parse_args(args), tmp_path, transport, policy, SleepRecorder())
+        return litsearch.cli.run(litsearch.cli.build_parser().parse_args(args), tmp_path, transport, policy, SleepRecorder())
 
     with pytest.raises(litsearch.UsageError, match="不同的输出文件"):
         run([*source, "--enrich-snapshot", path.name])
@@ -162,3 +162,18 @@ def test_enrichment_keeps_source_and_destination_intact_until_a_retry_succeeds(t
     assert capsys.readouterr().out.strip() == str(target)
     snapshot = litsearch.Snapshot.from_dict(json.loads(target.read_text(encoding="utf-8")))
     assert snapshot.details(["r1"])["records"][0]["abstract"] == "A time series."
+
+
+def test_optional_enrichment_includes_c_and_reuses_negative_cache(tmp_path):
+    path = save_snapshot(tmp_path, make_record(title="Other topic", doi="10.1/other"))
+    snapshot = litsearch.Snapshot.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    http, opener = make_http([epmc([])])
+    client = litsearch.SearchClient(litsearch.Config(), http)
+    assert not client.enrich_snapshot(snapshot, ["r1"]).abstract_cache
+    derived = client.enrich_snapshot(snapshot, ["r1"], only_bucket_b=False)
+    assert derived.parent_snapshot_id == snapshot.snapshot_id
+    assert not snapshot.abstract_cache
+    assert derived.abstract_cache == {"10.1/other": None}
+    again = client.enrich_snapshot(derived, ["r1"], only_bucket_b=False)
+    assert again.enrichment.cache_hits == again.enrichment.not_found == 1
+    assert len(opener.urls) == 1

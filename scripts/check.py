@@ -6,7 +6,6 @@ import csv
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,8 +13,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from release import source_version
-
+from release import check_assets, source_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,14 +32,19 @@ def check_distribution() -> None:
         assert "License-Expression: MIT" in metadata.splitlines()
         assert not any(line.startswith("Requires-Dist:") and "extra ==" not in line
                        for line in metadata.splitlines())
-        assert "litsearch.py" in archive.namelist()
-        assert archive.read("litsearch.py") == (ROOT / "src/litsearch.py").read_bytes()
+        entries = archive.read(f"litsearch-{version}.dist-info/entry_points.txt").decode()
+        assert "litsearch = litsearch:main" in entries and "litsearch-ui = litsearch.ui:main" in entries
+        assert not any(Path(name).name in {".env", "litsearch.toml", "config.toml"} for name in archive.namelist())
+        check_assets({Path(name).name: archive.read(name) for name in archive.namelist()
+                      if name.startswith("litsearch/ui/assets/")})
+        assert "litsearch/__init__.py" in archive.namelist()
+        assert "litsearch/_version.py" in archive.namelist()
         assert not any(name.startswith(("examples/", ".local/")) for name in archive.namelist())
     with tarfile.open(sdist) as archive:
         names = set(archive.getnames())
         for relative in ("tests/conftest.py", "tests/fixtures/openalex_page1.json",
                          "tests/fixtures/retrieval_replay.json", "tests/fixtures/retrieval_gold.json",
-                         "scripts/check.py", "scripts/release.py", "docs/python.md",
+                         "scripts/check.py", "scripts/release.py", "scripts/portable.spec", "src/litsearch/ui/assets/index.html", "docs/python.md",
                          "docs/usage.md", "uv.lock"):
             assert f"litsearch-{version}/{relative}" in names, relative
         assert not any(name.startswith((f"litsearch-{version}/docs/archive/",
@@ -69,6 +72,16 @@ def check_distribution() -> None:
                                   "import litsearch; print(litsearch.__file__)"], cwd=temporary,
                                  check=True, capture_output=True, text=True, encoding="utf-8")
         assert Path(imported.stdout.strip()).is_relative_to(environment)
+        module = subprocess.run([str(python), "-I", "-m", "litsearch", "--version"],
+                                cwd=temporary, env=env, check=True, capture_output=True, text=True)
+        assert module.stdout == result.stdout
+        ui = binaries / ("litsearch-ui.exe" if os.name == "nt" else "litsearch-ui")
+        help_text = subprocess.run([str(ui), "--help"], cwd=temporary, env=env, check=True, capture_output=True)
+        assert b"--no-browser" in help_text.stdout and b"--no-auto-exit" in help_text.stdout
+        subprocess.run([str(python), "-I", "-c",
+                        "from importlib.resources import files; "
+                        "assert files('litsearch.ui').joinpath('assets/index.html').read_bytes()"],
+                       cwd=temporary, env=env, check=True)
         explanation = subprocess.run([str(command), "q", "--explain"], cwd=temporary, env=env,
                                      check=True, capture_output=True, text=True, encoding="utf-8")
         assert json.loads(explanation.stdout)["plan"]["queries"] == ["q"]
@@ -87,8 +100,9 @@ body = json.dumps({"message": {"total-results": 1, "items": [
     {"DOI": "10.1000/smoke", "title": ['Smoke "test", 海洋'], "type": "journal-article",
      "container-title": ['Marine "Journal",\\nLetters']}
 ]}}).encode()
+import litsearch.cli as cli
 transport = litsearch.Http(opener=lambda request, timeout: io.BytesIO(body), polite=0)
-litsearch.Http = lambda: transport
+cli.Http = lambda: transport
 raise SystemExit(litsearch.main(["q", "--source", "crossref", "--limit", "1"] + sys.argv[1:]))
 '''
         probe_command = [str(python), "-I", "-c", probe]
@@ -111,13 +125,6 @@ raise SystemExit(litsearch.main(["q", "--source", "crossref", "--limit", "1"] + 
         assert csv_rows[0]["title"] == 'Smoke "test", 海洋'
         assert csv_rows[0]["venue"] == 'Marine "Journal",\nLetters'
 
-        standalone = temporary / "litsearch.py"
-        shutil.copyfile(ROOT / "src/litsearch.py", standalone)
-        copied = subprocess.run([str(python), "-I", str(standalone), "q", "--explain"],
-                                cwd=temporary, env=env, check=True, capture_output=True,
-                                text=True, encoding="utf-8")
-        assert json.loads(copied.stdout)["version"] == version
-
         snapshot = temporary / "候选.json"
         subprocess.run([*probe_command, "--save-snapshot", str(snapshot)], cwd=temporary,
                        env=encoded_env, check=True, capture_output=True)
@@ -125,12 +132,12 @@ raise SystemExit(litsearch.main(["q", "--source", "crossref", "--limit", "1"] + 
                                 cwd=temporary, env=encoded_env, check=True, capture_output=True)
         candidate, = json.loads(digest.stdout.decode("utf-8"))["records"]
         assert candidate["title"] == 'Smoke "test", 海洋'
-        detail = subprocess.run([str(python), "-I", str(standalone), "--from-json", str(snapshot),
+        detail = subprocess.run([str(command), "--from-json", str(snapshot),
                                  "--view", "details", "--id", candidate["rec_id"]],
                                 cwd=temporary, env=encoded_env, check=True, capture_output=True)
         record, = json.loads(detail.stdout.decode("utf-8"))["records"]
         assert record["doi"] == "10.1000/smoke"
-    print("Wheel, sdist, installed offline search and standalone checks passed.")
+    print("Wheel, sdist, installed offline search and package entry point checks passed.")
 
 
 def main() -> None:

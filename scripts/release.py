@@ -8,20 +8,23 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def source_version() -> str:
-    module = ast.parse((ROOT / "src/litsearch.py").read_text(encoding="utf-8"))
+    module = ast.parse((ROOT / "src/litsearch/_version.py").read_text(encoding="utf-8"))
     for node in module.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets
@@ -30,15 +33,80 @@ def source_version() -> str:
     raise AssertionError("源码缺少 __version__")
 
 
+ASSETS = ROOT / "src/litsearch/ui/assets"
+
+
+def check_assets(contents: dict[str, bytes]) -> None:
+    assert set(contents) == {path.name for path in ASSETS.iterdir() if path.is_file()}
+    for name, body in contents.items():
+        assert body == (ASSETS / name).read_bytes(), name
+        text = body.decode("utf-8")
+        external = r"""(?:\b(?:src|href)\s*=|@import|url\(|\bfrom\s+|\bimport\s*(?:\(\s*)?)\s*['"]?(?:https?:)?//"""
+        assert not re.search(external, text, re.I), f"外链资源：{name}"
+
+
+def check_ui(command: Path, working: Path, env: dict[str, str], version: str) -> None:
+    with socket.socket() as available:
+        available.bind(("127.0.0.1", 0))
+        port = available.getsockname()[1]
+
+    def request(path: str, token: str = "", method: str = "GET") -> bytes:
+        client = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            headers = {"X-Litsearch-Token": token, "Origin": f"http://127.0.0.1:{port}"} if token else {}
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            assert response.status == 200, (path, response.status)
+            assert response.getheader("Cache-Control") == "no-store"
+            return response.read()
+        finally:
+            client.close()
+
+    with subprocess.Popen([str(command), "--port", str(port), "--no-browser"], cwd=working, env=env) as process:
+        try:
+            deadline = time.monotonic() + 25
+            while True:
+                assert process.poll() is None, f"图形入口异常退出：{process.returncode}"
+                try:
+                    health = json.loads(request("/api/health"))
+                    break
+                except (OSError, HTTPException):
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
+            assert health == {"app": "litsearch", "version": version}
+            page = request("/").decode("utf-8")
+            token = re.search(r'name="litsearch-token" content="([\w-]{32,})"', page)
+            assert token and "{{TOKEN}}" not in page
+            for path in ASSETS.iterdir():
+                if path.name != "index.html":
+                    assert request("/" + path.name) == path.read_bytes()
+            state = json.loads(request("/api/bootstrap", token[1]))
+            assert state["version"] == version and state["port"] == port
+            assert state["sources"] == ["crossref", "europepmc"]
+            assert json.loads(request("/api/shutdown", token[1], "POST"))["ok"]
+            assert process.wait(timeout=8) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def check_portable(archive: Path, version: str) -> None:
     with tempfile.TemporaryDirectory(prefix="litsearch-portable-check-") as directory:
         temporary = Path(directory).resolve()
         extracted = temporary / "解压 测试"
         with zipfile.ZipFile(archive) as bundle:
+            assert not any(Path(name).name in {".env", "config.toml", "litsearch.toml"} for name in bundle.namelist())
             bundle.extractall(extracted)
         root = extracted / "litsearch"
         command = root / "litsearch.exe"
-        assert command.is_file()
+        ui = root / "litsearch-ui.exe"
+        for path, subsystem in [(command, 3), (ui, 2)]:
+            executable = path.read_bytes()
+            pe = struct.unpack_from("<I", executable, 0x3C)[0]
+            assert struct.unpack_from("<H", executable, pe + 24 + 68)[0] == subsystem
+        assets = root / "_internal/litsearch/ui/assets"
+        check_assets({path.name: path.read_bytes() for path in assets.iterdir()})
         assert (root / "_internal/python312.dll").is_file()
         for relative in ("LICENSE", "PYTHON-LICENSE.txt", "PYINSTALLER-LICENSE.txt", "README.md",
                          ".env.example", "docs/usage.md", "docs/python.md"):
@@ -78,6 +146,7 @@ def check_portable(archive: Path, version: str) -> None:
         assert explanation["output"]["directory"] == str(working / "检索结果"), explanation["output"]
         assert explanation["output"]["origin"] == str(config), explanation["output"]
         assert not (working / "检索结果").exists()
+        check_ui(ui, working, env, version)
     print("Extracted Windows x64 portable checks passed.", flush=True)
 
 
@@ -95,16 +164,18 @@ def build_release() -> None:
         if not distribution.is_file():
             raise SystemExit(f"缺少 {distribution.name}；请先运行 scripts/check.py。")
     with zipfile.ZipFile(distributions[0]) as wheel:
-        if wheel.read("litsearch.py") != (ROOT / "src/litsearch.py").read_bytes():
-            raise SystemExit("wheel 与当前源码不一致；请先运行 scripts/check.py。")
+        for path in (ROOT / "src/litsearch").rglob("*"):
+            if path.is_file() and path.suffix in {".py", ".html", ".js", ".css", ".svg"}:
+                relative = path.relative_to(ROOT / "src").as_posix()
+                if relative not in wheel.namelist() or wheel.read(relative) != path.read_bytes():
+                    raise SystemExit(f"wheel 与当前源码不一致：{relative}，请先运行 scripts/check.py。")
 
     with tempfile.TemporaryDirectory(prefix="litsearch-release-") as directory:
         temporary = Path(directory).resolve()
         subprocess.run([
-            sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
-            "--console", "--name", "litsearch", "--distpath", str(temporary / "dist"),
-            "--workpath", str(temporary / "build"), "--specpath", str(temporary),
-            str(ROOT / "src/litsearch.py"),
+            sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
+            "--distpath", str(temporary / "dist"), "--workpath", str(temporary / "build"),
+            str(ROOT / "scripts/portable.spec"),
         ], cwd=ROOT, check=True)
         bundle = temporary / "dist/litsearch"
         for relative in ("README.md", "LICENSE", ".env.example", "docs/usage.md", "docs/python.md"):

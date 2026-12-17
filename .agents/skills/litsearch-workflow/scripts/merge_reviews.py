@@ -15,7 +15,8 @@ litsearch = import_module("litsearch")
 
 IDENTITY = ("snapshot_id", "content_version")
 TIERS = {"include": (1, 2), "exclude": (3,), "pending": (None,)}
-SCREENING_ARGS = {"require", "exclude", "concept", "sort", "max_results", "local_type", "local_journal", "ancillary"}
+SCREENING_ARGS = {"require", "exclude", "concept", "sort", "max_results", "local_type", "local_journal", "ancillary",
+                  "local_text", "has_abstract", "only_a"}
 
 
 def read_json(path):
@@ -61,10 +62,10 @@ def read_batch(path, identity, rules_version):
 
 
 def verify_manifests(session, directory, final_path, snapshot_path):
-    parser = litsearch.build_parser()
+    parser = litsearch.cli.build_parser()
     parser.allow_abbrev = False
     defaults = vars(parser.parse_args([]))
-    snapshots = {snapshot_path: litsearch._read_snapshot(snapshot_path)}
+    snapshots = {snapshot_path: litsearch.screening._read_snapshot(snapshot_path)}
     final_manifest = None
     for iteration in session["rule_iterations"]:
         argv = iteration["args"]
@@ -76,9 +77,9 @@ def verify_manifests(session, directory, final_path, snapshot_path):
             raise ValueError("rule_iterations.args 只接受离线筛选规则")
         path = (directory / iteration.get("snapshot", session["snapshot"])).resolve()
         if path not in snapshots:
-            snapshots[path] = litsearch._read_snapshot(path)
+            snapshots[path] = litsearch.screening._read_snapshot(path)
         snapshot, version = snapshots[path]
-        result = litsearch._screen_snapshot(snapshot, litsearch._screening_cli_rules(args), version)
+        result = litsearch.screening._screen_snapshot(snapshot, litsearch.cli._screening_cli_rules(args), version)
         manifest_path = (directory / iteration["manifest"]).resolve()
         manifest = read_json(manifest_path)
         if manifest != result.manifest():
@@ -131,7 +132,7 @@ def merge_reviews(session_path, batch_paths):
     for rec_id in review_ids:
         judgments = evidence[rec_id]
         positions = {(decision, tier) for decision, tier, _, _ in judgments}
-        row = {"rec_id": rec_id, **metadata.get(rec_id, {}), "doi": litsearch.norm_doi(candidates[rec_id].doi), "findings": [
+        row = {"rec_id": rec_id, **metadata.get(rec_id, {}), "doi": litsearch.merge.norm_doi(candidates[rec_id].doi), "findings": [
             {"decision": decision, "tier": tier, "reason_code": reason, "evidence_quote": quote,
              "batches": sorted(paths)}
             for (decision, tier, reason, quote), paths in judgments.items()
@@ -164,7 +165,7 @@ def merge_reviews(session_path, batch_paths):
 
 
 def main():
-    litsearch._force_utf8_stdio()
+    litsearch.cli._force_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("output_dir", type=Path)

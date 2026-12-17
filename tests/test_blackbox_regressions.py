@@ -31,9 +31,9 @@ def test_plain_text_flows_through_filters_ranking_and_rendering(source):
     assert record.title == "Marine bacteria α & β"
     assert record.abstract == "p < 0.05 and size > 2 CO2 海洋"
     assert record.ranking_score is not None
-    for rendered in [litsearch.render_json(result.report, result.records),
-                     litsearch.render_csv(result.records),
-                     litsearch.render_markdown(result.report, result.records)]:
+    for rendered in [litsearch.render.render_json(result.report, result.records),
+                     litsearch.render.render_csv(result.records),
+                     litsearch.render.render_markdown(result.report, result.records)]:
         assert record.title in rendered
         assert "&lt;" not in rendered
 
@@ -81,7 +81,7 @@ def test_duplicate_concepts_use_one_normalized_plan_without_mutating_input():
     assert len(opener.urls) == 2
     assert len(result.records[0].retrieval_hits) == 2
     assert concepts == [[" marine ", "ocean", "marine"], ["marine", "ocean"]]
-    reversed_groups = litsearch.validate_plan(make_plan(concepts=[["a", "b"], ["b", "a"]]))
+    reversed_groups = litsearch.config.validate_plan(make_plan(concepts=[["a", "b"], ["b", "a"]]))
     assert reversed_groups.concepts == [["a", "b"], ["b", "a"]]
 
 

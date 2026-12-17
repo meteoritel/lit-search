@@ -7,10 +7,11 @@ import urllib.parse
 import pytest
 
 import litsearch
+from litsearch.providers import PROVIDERS
 from conftest import SleepRecorder, load_fixture, make_http, make_plan
 
-OA = litsearch.PROVIDERS["openalex"]
-CR = litsearch.PROVIDERS["crossref"]
+OA = PROVIDERS["openalex"]
+CR = PROVIDERS["crossref"]
 CONFIG = litsearch.Config(api_keys={"openalex": "test-key"})
 
 
@@ -77,7 +78,7 @@ def test_backoff_retries_429_then_succeeds():
     http, opener = make_http([429, 429, body])
     sleeps = SleepRecorder()
     policy = litsearch.RetryPolicy(attempts=4, sleep=sleeps)
-    out = litsearch.request_with_backoff(http, "https://example.org/x", policy)
+    out = litsearch.http.request_with_backoff(http, "https://example.org/x", policy)
     assert out == body
     assert sleeps.calls == [1.0, 2.0]
     assert len(opener.urls) == 3
@@ -87,14 +88,14 @@ def test_backoff_retries_5xx():
     body = load_fixture("openalex_page2.json")
     http, _ = make_http([503, body])
     policy = litsearch.RetryPolicy(attempts=3, sleep=lambda _: None)
-    assert litsearch.request_with_backoff(http, "https://example.org/x", policy) == body
+    assert litsearch.http.request_with_backoff(http, "https://example.org/x", policy) == body
 
 
 def test_backoff_exhaustion_raises_network_error():
     http, opener = make_http([500, 500])
     policy = litsearch.RetryPolicy(attempts=2, sleep=lambda _: None)
     with pytest.raises(litsearch.NetworkError):
-        litsearch.request_with_backoff(http, "https://example.org/x", policy)
+        litsearch.http.request_with_backoff(http, "https://example.org/x", policy)
     assert len(opener.urls) == 2
 
 
@@ -102,7 +103,7 @@ def test_backoff_does_not_retry_plain_4xx():
     http, opener = make_http([400])
     policy = litsearch.RetryPolicy(attempts=4, sleep=lambda _: None)
     with pytest.raises(litsearch.NetworkError):
-        litsearch.request_with_backoff(http, "https://example.org/x", policy)
+        litsearch.http.request_with_backoff(http, "https://example.org/x", policy)
     assert len(opener.urls) == 1
 
 
@@ -110,7 +111,7 @@ def test_429_message_hints_at_the_api_key():
     http, _ = make_http([429])
     policy = litsearch.RetryPolicy(attempts=1, sleep=lambda _: None)
     with pytest.raises(litsearch.NetworkError, match="key"):
-        litsearch.request_with_backoff(http, "https://example.org/x", policy)
+        litsearch.http.request_with_backoff(http, "https://example.org/x", policy)
 
 
 def test_delay_is_exponential_and_capped():
@@ -118,32 +119,28 @@ def test_delay_is_exponential_and_capped():
     assert [policy.delay(i) for i in range(5)] == [1.0, 2.0, 4.0, 5.0, 5.0]
 
 
-def test_search_all_inserts_polite_delay_between_requests():
+def test_search_inserts_polite_delay_between_requests():
     http, opener = make_http([load_fixture("openalex_page1.json")] * 3)
     sleeps = SleepRecorder()
     plan = make_plan(queries=["q1", "q2", "q3"], limit=2)
-    litsearch.search_all(plan, CONFIG, http, litsearch.RetryPolicy(),
-                         sleep_fn=sleeps, polite=0.5)
+    http.sleep, http.polite = sleeps, 0.5
+    litsearch.SearchClient(CONFIG, http).search(plan)
     assert len(opener.urls) == 3
     assert sleeps.calls == [0.5, 0.5]
 
 
-def test_search_all_deduplicates_repeated_warnings():
+def test_search_deduplicates_repeated_warnings():
     http, _ = make_http([load_fixture("crossref_page1.json")] * 2)
     plan = make_plan(queries=["q1", "q2"], sources=["crossref"], limit=3,
                      institution="Some Uni")
-    _, _, warnings = litsearch.search_all(plan, litsearch.Config(), http,
-                                          litsearch.RetryPolicy(),
-                                          sleep_fn=lambda _: None)
-    assert len(warnings) == 3
-    assert len(warnings) == len(set(warnings))
-    assert sum("q1" in warning for warning in warnings) == 1
-    assert sum("q2" in warning for warning in warnings) == 1
+    report = litsearch.SearchClient(litsearch.Config(), http).search(plan).report
+    windows = [d for d in report.diagnostics if d.code == "fetch_window_limited"]
+    assert [d.query for d in windows] == ["q1", "q2"]
+    assert [d.query for d in report.diagnostics if d.field == "institution"] == ["q1", "q2"]
 
 
-def test_search_all_reports_totals_per_source_and_query():
+def test_search_reports_totals_per_source_and_query():
     http, _ = make_http([load_fixture("openalex_page1.json")])
     plan = make_plan(queries=["q1"], limit=2)
-    _, totals, _ = litsearch.search_all(plan, CONFIG, http, litsearch.RetryPolicy(),
-                                        sleep_fn=lambda _: None)
-    assert totals == [("openalex · q1", 137)]
+    report = litsearch.SearchClient(CONFIG, http).search(plan).report
+    assert report.totals == [("openalex · q1", 137)]

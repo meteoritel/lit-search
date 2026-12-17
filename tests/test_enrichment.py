@@ -132,7 +132,7 @@ def test_bounded_batches_keep_doi_budget_cache_counts_and_retrieval_votes():
     assert parse_qs(urlparse(opener.urls[4]).query)["query"] == ['DOI:"10.1/11"']
     plan.enrich_abstracts = 0
     unfilled = client.search(plan)
-    assert unfilled.report.enrichment == litsearch.EnrichmentStats()
+    assert unfilled.report.enrichment == litsearch.models.EnrichmentStats()
     assert all(record.abstract is None for record in unfilled.records)
     for record in first.records:
         assert record.sources == ["crossref"]

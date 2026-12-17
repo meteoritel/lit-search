@@ -53,7 +53,7 @@ def test_json_contains_source_diagnostics_and_separate_query_identity():
         institution="Example University", oa_only=True,
     ))
     payload = result.to_dict()
-    assert payload == json.loads(litsearch.render_json(result.report, result.records))
+    assert payload == json.loads(litsearch.render.render_json(result.report, result.records))
     assert payload["schema_version"] == 1
     assert payload["queries"][0]["source"] == "crossref"
     assert payload["queries"][0]["query"] == "marine · bacteria"
@@ -100,8 +100,8 @@ def test_cli_and_python_share_search_results(tmp_path, monkeypatch, capsys):
     client, _ = make_client([body])
     expected = client.search(make_plan(limit=2)).to_dict()
     http, _ = make_http([body])
-    args = litsearch.build_parser().parse_args(["q", "--limit", "2", "--stdout"])
-    assert litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == 0
+    args = litsearch.cli.build_parser().parse_args(["q", "--limit", "2", "--stdout"])
+    assert litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == 0
     assert json.loads(capsys.readouterr().out) == expected
 
 
@@ -112,8 +112,8 @@ def test_cli_explain_works_without_key_and_writes_nothing(tmp_path, monkeypatch,
     monkeypatch.delenv("LITSEARCH_CONFIG", raising=False)
     monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
     http, opener = make_http([])
-    args = litsearch.build_parser().parse_args(["q", "--explain"])
-    assert litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == 0
+    args = litsearch.cli.build_parser().parse_args(["q", "--explain"])
+    assert litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None) == 0
     assert json.loads(capsys.readouterr().out)["plan"]["queries"] == ["q"]
     assert opener.urls == []
     assert list(tmp_path.iterdir()) == []

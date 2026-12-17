@@ -83,12 +83,12 @@ def test_broken_toml_raises_config_error(tmp_path):
 def test_parse_env_file_handles_quotes_comments_and_blanks(tmp_path):
     path = tmp_path / ".env"
     path.write_text('# c\n\nA=1\nB="two"\nC=\'three\'\nD=has=equals\n', encoding="utf-8")
-    assert litsearch.parse_env_file(path) == {
+    assert litsearch.config.parse_env_file(path) == {
         "A": "1", "B": "two", "C": "three", "D": "has=equals"}
 
 
 def test_parse_env_file_missing_file_returns_empty(tmp_path):
-    assert litsearch.parse_env_file(tmp_path / "nope.env") == {}
+    assert litsearch.config.parse_env_file(tmp_path / "nope.env") == {}
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
@@ -140,7 +140,7 @@ def test_project_local_presets_layer_under_the_user_config(tmp_path):
 
 def test_check_keys_raises_for_openalex_without_key():
     with pytest.raises(litsearch.ConfigError, match="API key") as error:
-        litsearch.check_keys(["openalex"], litsearch.Config())
+        litsearch.config.check_keys(["openalex"], litsearch.Config())
     message = str(error.value)
     assert "openalex.org/settings/api" in message
     assert "OPENALEX_API_KEY" in message
@@ -148,7 +148,7 @@ def test_check_keys_raises_for_openalex_without_key():
 
 
 def test_check_keys_allows_crossref_without_key():
-    litsearch.check_keys(["crossref"], litsearch.Config())
+    litsearch.config.check_keys(["crossref"], litsearch.Config())
 
 
 # --------------------------------------------------------------------------- #
@@ -165,8 +165,8 @@ PRESET = {
 
 
 def test_preset_expands_when_cli_is_silent():
-    args = litsearch.build_parser().parse_args([])
-    plan = litsearch.build_plan(args, PRESET, litsearch.Config())
+    args = litsearch.cli.build_parser().parse_args([])
+    plan = litsearch.config.build_plan(args, PRESET, litsearch.Config())
     assert plan.queries == ["marine protist"]
     assert plan.limit == 7
     assert plan.year == "2021-2026"
@@ -175,9 +175,9 @@ def test_preset_expands_when_cli_is_silent():
 
 
 def test_cli_overrides_preset_and_replaces_lists_wholesale():
-    args = litsearch.build_parser().parse_args(
+    args = litsearch.cli.build_parser().parse_args(
         ["other query", "--limit", "3", "--sort", "citations", "--require", "x,y"])
-    plan = litsearch.build_plan(args, PRESET, litsearch.Config())
+    plan = litsearch.config.build_plan(args, PRESET, litsearch.Config())
     assert plan.queries == ["other query"]
     assert plan.limit == 3
     assert plan.sort == "citations"
@@ -190,21 +190,21 @@ def test_cli_overrides_preset_and_replaces_lists_wholesale():
     ({"queries": ["q"], "source": ["crossref"]}, "sources", ["crossref"]),
 ])
 def test_preset_aliases_map_to_canonical_fields(preset, field, expected):
-    args = litsearch.build_parser().parse_args([])
-    plan = litsearch.build_plan(args, preset, litsearch.Config())
+    args = litsearch.cli.build_parser().parse_args([])
+    plan = litsearch.config.build_plan(args, preset, litsearch.Config())
     assert getattr(plan, field) == expected
 
 
 def test_preset_oa_only_can_be_switched_off_from_cli():
-    args = litsearch.build_parser().parse_args(["--no-oa-only"])
-    plan = litsearch.build_plan(args, {"queries": ["q"], "oa_only": True},
+    args = litsearch.cli.build_parser().parse_args(["--no-oa-only"])
+    plan = litsearch.config.build_plan(args, {"queries": ["q"], "oa_only": True},
                                 litsearch.Config())
     assert plan.oa_only is False
 
 
 def test_config_default_sources_used_when_cli_is_silent():
-    args = litsearch.build_parser().parse_args(["q"])
-    plan = litsearch.build_plan(args, None, litsearch.Config(default_sources=["crossref"]))
+    args = litsearch.cli.build_parser().parse_args(["q"])
+    plan = litsearch.config.build_plan(args, None, litsearch.Config(default_sources=["crossref"]))
     assert plan.sources == ["crossref"]
 
 
@@ -213,34 +213,34 @@ def test_config_default_sources_used_when_cli_is_silent():
 # --------------------------------------------------------------------------- #
 
 def test_missing_query_is_a_usage_error():
-    args = litsearch.build_parser().parse_args([])
+    args = litsearch.cli.build_parser().parse_args([])
     with pytest.raises(litsearch.UsageError):
-        litsearch.build_plan(args, None, litsearch.Config())
+        litsearch.config.build_plan(args, None, litsearch.Config())
 
 
 def test_unknown_source_is_a_usage_error():
-    args = litsearch.build_parser().parse_args(["q", "--source", "pubmed"])
+    args = litsearch.cli.build_parser().parse_args(["q", "--source", "pubmed"])
     with pytest.raises(litsearch.UsageError, match="pubmed"):
-        litsearch.build_plan(args, None, litsearch.Config())
+        litsearch.config.build_plan(args, None, litsearch.Config())
 
 
 @pytest.mark.parametrize("bad", ["20x4", "2020-", "-2020", "2020-2021-2022"])
 def test_bad_year_is_a_usage_error(bad):
-    args = litsearch.build_parser().parse_args(["q", "--year", bad])
+    args = litsearch.cli.build_parser().parse_args(["q", "--year", bad])
     with pytest.raises(litsearch.UsageError):
-        litsearch.build_plan(args, None, litsearch.Config())
+        litsearch.config.build_plan(args, None, litsearch.Config())
 
 
 def test_year_whitespace_is_normalised():
-    args = litsearch.build_parser().parse_args(["q", "--year", "2021 - 2026"])
-    plan = litsearch.build_plan(args, None, litsearch.Config())
+    args = litsearch.cli.build_parser().parse_args(["q", "--year", "2021 - 2026"])
+    plan = litsearch.config.build_plan(args, None, litsearch.Config())
     assert plan.year == "2021-2026"
 
 
 def test_limit_must_be_positive():
-    args = litsearch.build_parser().parse_args(["q", "--limit", "0"])
+    args = litsearch.cli.build_parser().parse_args(["q", "--limit", "0"])
     with pytest.raises(litsearch.UsageError):
-        litsearch.build_plan(args, None, litsearch.Config())
+        litsearch.config.build_plan(args, None, litsearch.Config())
 
 
 def test_dotenv_supports_litsearch_mailto_with_crossref_mailto_precedence(tmp_path):
@@ -270,6 +270,49 @@ def test_search_client_validates_config_structure(bad_kwargs):
 
 
 def test_source_list_is_deduplicated_by_lowercasing():
-    args = litsearch.build_parser().parse_args(["q", "--source", "OpenAlex, crossref"])
-    plan = litsearch.build_plan(args, None, litsearch.Config())
+    args = litsearch.cli.build_parser().parse_args(["q", "--source", "OpenAlex, crossref"])
+    plan = litsearch.config.build_plan(args, None, litsearch.Config())
     assert plan.sources == ["openalex", "crossref"]
+
+
+@pytest.mark.parametrize("port", ["-1", "65536", "true", "42.0", '"80"'])
+def test_ui_port_is_an_integer_in_range(tmp_path, port):
+    (tmp_path / "litsearch.toml").write_text("[ui]\nport = " + port, encoding="utf-8")
+    with pytest.raises(litsearch.ConfigError, match="ui.port"):
+        litsearch.load_config(tmp_path, env={})
+
+
+def test_user_settings_preserve_presets_and_port_origins(tmp_path, monkeypatch):
+    import tomllib
+
+    env = dict(APPDATA=str(tmp_path), HOME=str(tmp_path))
+    project = tmp_path / "litsearch.toml"
+    project.write_text("[ui]\nport=101", encoding="utf-8")
+    assert litsearch.load_config(tmp_path, env).ui_port == 101
+    path = litsearch.config.user_config_path(env)
+    path.parent.mkdir(parents=True)
+    initial = 'default_sources=["crossref"]\n' + TOML.replace('default_sources = ["openalex"]', '')
+    initial += '\n[presets."中文.🪸"]\nqueries = ["a\\nb"]\noa_only=true\n'
+    path.write_text(initial, encoding="utf-8")
+    litsearch.config.save_user_config(env=env, port=0, mailto="lab@example.org")
+    before = path.read_bytes()
+    document = tomllib.loads(before.decode())
+    assert document == {**tomllib.loads(initial), "ui": {"port": 0}, "mailto": "lab@example.org"}
+    assert litsearch.load_config(tmp_path, env).ui_port == 0
+    explicit = tmp_path / "override.toml"
+    explicit.write_text("[ui]\nport=202", encoding="utf-8")
+    env["LITSEARCH_CONFIG"] = str(explicit)
+    assert litsearch.load_config(tmp_path, env).ui_port == 202
+    env["LITSEARCH_UI_PORT"] = "303"
+    assert litsearch.load_config(tmp_path, env).origins["ui.port"] == "env:LITSEARCH_UI_PORT"
+    assert litsearch.load_config(tmp_path, env, port=404).ui_port == 404
+
+    def fail_replace(source, target):
+        assert source.parent == target.parent == path.parent
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(litsearch.config.os, "replace", fail_replace)
+    with pytest.raises(litsearch.ConfigError, match="locked"):
+        litsearch.config.save_user_config(env=env, clear_key=True)
+    assert path.read_bytes() == before
+    assert list(path.parent.iterdir()) == [path]

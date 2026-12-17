@@ -29,9 +29,9 @@ def isolate_config(tmp_path, monkeypatch):
     {"queries": ["q"], "year": "2026-2020"}, {"queries": [""]},
 ])
 def test_invalid_preset_is_a_config_error(preset):
-    args = litsearch.build_parser().parse_args([])
+    args = litsearch.cli.build_parser().parse_args([])
     with pytest.raises(litsearch.ConfigError):
-        litsearch.build_plan(args, preset, litsearch.Config())
+        litsearch.config.build_plan(args, preset, litsearch.Config())
 
 
 @pytest.mark.parametrize("document", [
@@ -60,7 +60,7 @@ def test_explicit_missing_config_is_an_error(tmp_path):
 def test_invalid_remote_shape_is_a_network_error(body):
     http, _ = make_http([body])
     with pytest.raises(litsearch.NetworkError):
-        litsearch.PROVIDERS["crossref"].search(
+        litsearch.providers.PROVIDERS["crossref"].search(
             "q", make_plan(sources=["crossref"]), http,
             litsearch.RetryPolicy(), litsearch.Config())
 
@@ -68,7 +68,7 @@ def test_invalid_remote_shape_is_a_network_error(body):
 def test_legitimate_empty_remote_result_is_successful():
     body = json.dumps({"message": {"total-results": 0, "items": []}}).encode()
     http, _ = make_http([body])
-    result = litsearch.PROVIDERS["crossref"].search(
+    result = litsearch.providers.PROVIDERS["crossref"].search(
         "q", make_plan(sources=["crossref"]), http,
         litsearch.RetryPolicy(), litsearch.Config())
     assert result.total == 0
@@ -78,24 +78,24 @@ def test_legitimate_empty_remote_result_is_successful():
 def test_unicode_title_and_source_identity_are_preserved():
     records = [make_record(title="海洋细菌与原生生物相互作用"),
                make_record(title=None, source_id="W123")]
-    merged, stats = litsearch.merge_records(records)
+    merged, stats = litsearch.merge.merge_records(records)
     assert {record.title for record in merged} == {"海洋细菌与原生生物相互作用", None}
     assert any(record.source_id == "W123" for record in merged)
     assert stats.dropped_no_id == 0
 
 
 def test_output_aliases_are_rejected_before_requests(tmp_path):
-    args = litsearch.build_parser().parse_args([
+    args = litsearch.cli.build_parser().parse_args([
         "q", "--output", "same.json", "--doi-list", "./same.json"])
     http, opener = make_http([])
     with pytest.raises(litsearch.UsageError, match="同一个文件"):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+        litsearch.cli.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
     assert opener.urls == []
 
 
 def test_relative_paths_use_the_explicit_cwd(tmp_path):
-    args = litsearch.build_parser().parse_args(["q", "--output", "list.json"])
-    main, doi = litsearch.resolve_outputs(args, litsearch.Config(), make_plan(), tmp_path)
+    args = litsearch.cli.build_parser().parse_args(["q", "--output", "list.json"])
+    main, doi = litsearch.render.resolve_outputs(args, litsearch.Config(), make_plan(), tmp_path)
     assert main == tmp_path / "list.json"
     assert doi == tmp_path / "list.doi.txt"
 
@@ -104,16 +104,16 @@ def test_existing_outputs_require_explicit_overwrite(tmp_path):
     path = tmp_path / "list.md"
     path.write_text("old", encoding="utf-8")
     with pytest.raises(litsearch.UsageError):
-        litsearch.write_outputs(path, None, "new", "")
+        litsearch.render.write_outputs(path, None, "new", "")
     assert path.read_text(encoding="utf-8") == "old"
-    litsearch.write_outputs(path, None, "new", "", overwrite=True)
+    litsearch.render.write_outputs(path, None, "new", "", overwrite=True)
     assert path.read_text(encoding="utf-8") == "new"
 
 
 def test_staging_failure_preserves_previous_files(tmp_path, monkeypatch):
     main, doi = tmp_path / "list.md", tmp_path / "list.doi.txt"
     main.write_text("old", encoding="utf-8")
-    original = litsearch.tempfile.NamedTemporaryFile
+    original = litsearch.render.tempfile.NamedTemporaryFile
     calls = []
 
     def fail_second(*args, **kwargs):
@@ -122,9 +122,9 @@ def test_staging_failure_preserves_previous_files(tmp_path, monkeypatch):
             raise PermissionError("simulated staging failure")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(litsearch.tempfile, "NamedTemporaryFile", fail_second)
+    monkeypatch.setattr(litsearch.render.tempfile, "NamedTemporaryFile", fail_second)
     with pytest.raises(litsearch.OutputError) as error:
-        litsearch.write_outputs(main, doi, "new", "DOI", overwrite=True)
+        litsearch.render.write_outputs(main, doi, "new", "DOI", overwrite=True)
     assert error.value.written == []
     assert main.read_text(encoding="utf-8") == "old"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["list.md"]
@@ -132,16 +132,16 @@ def test_staging_failure_preserves_previous_files(tmp_path, monkeypatch):
 
 def test_partial_commit_reports_written_paths(tmp_path, monkeypatch):
     main, doi = tmp_path / "list.md", tmp_path / "list.doi.txt"
-    replace = litsearch.os.replace
+    replace = litsearch.render.os.replace
 
     def fail_doi(source, target):
         if target == doi:
             raise PermissionError("simulated commit failure")
         replace(source, target)
 
-    monkeypatch.setattr(litsearch.os, "replace", fail_doi)
+    monkeypatch.setattr(litsearch.render.os, "replace", fail_doi)
     with pytest.raises(litsearch.OutputError) as error:
-        litsearch.write_outputs(main, doi, "new", "DOI", overwrite=True)
+        litsearch.render.write_outputs(main, doi, "new", "DOI", overwrite=True)
     assert error.value.written == [main]
     assert main.read_text(encoding="utf-8") == "new"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["list.md"]
@@ -149,16 +149,16 @@ def test_partial_commit_reports_written_paths(tmp_path, monkeypatch):
 
 def test_concurrent_target_is_not_overwritten(tmp_path, monkeypatch):
     target = tmp_path / "list.md"
-    operation = "rename" if litsearch.os.name == "nt" else "link"
-    commit = getattr(litsearch.os, operation)
+    operation = "rename" if litsearch.render.os.name == "nt" else "link"
+    commit = getattr(litsearch.render.os, operation)
 
     def competing_commit(source, destination):
         target.write_text("another process", encoding="utf-8")
         commit(source, destination)
 
-    monkeypatch.setattr(litsearch.os, operation, competing_commit)
+    monkeypatch.setattr(litsearch.render.os, operation, competing_commit)
     with pytest.raises(litsearch.OutputError) as error:
-        litsearch.write_outputs(target, None, "ours", "")
+        litsearch.render.write_outputs(target, None, "ours", "")
     assert error.value.written == []
     assert target.read_text(encoding="utf-8") == "another process"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["list.md"]
@@ -168,6 +168,6 @@ def test_main_maps_output_error(monkeypatch, capsys):
     def fail(*args, **kwargs):
         raise litsearch.OutputError("simulated failure", [Path("committed.md")])
 
-    monkeypatch.setattr(litsearch, "run", fail)
-    assert litsearch.main(["q"]) == litsearch.EXIT_OUTPUT
+    monkeypatch.setattr("litsearch.cli.run", fail)
+    assert litsearch.main(["q"]) == litsearch.models.EXIT_OUTPUT
     assert capsys.readouterr().out.strip() == "committed.md"

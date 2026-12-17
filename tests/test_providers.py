@@ -9,10 +9,11 @@ from http.client import IncompleteRead
 import pytest
 
 import litsearch
+from litsearch.providers import PROVIDERS
 from conftest import load_fixture, make_http, make_plan
 
-OA = litsearch.PROVIDERS["openalex"]
-CR = litsearch.PROVIDERS["crossref"]
+OA = PROVIDERS["openalex"]
+CR = PROVIDERS["crossref"]
 
 
 def query_params(url: str) -> dict[str, list[str]]:
@@ -81,7 +82,7 @@ def test_min_citations_zero_sends_no_citation_filter():
 def test_decode_json_turns_non_json_body_into_network_error():
     """网关返回 HTML 错误页时必须是 NetworkError（退出码 4），不能漏出 JSONDecodeError。"""
     with pytest.raises(litsearch.NetworkError):
-        litsearch.decode_json(b"<html>502 Bad Gateway</html>", "openalex")
+        litsearch.http.decode_json(b"<html>502 Bad Gateway</html>", "openalex")
 
 
 @pytest.mark.parametrize("name,body", [
@@ -92,7 +93,7 @@ def test_provider_search_maps_non_json_body_to_network_error(name, body):
     plan = make_plan(sources=[name], limit=5)
     http, _ = make_http([body])
     with pytest.raises(litsearch.NetworkError):
-        litsearch.PROVIDERS[name].search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
+        PROVIDERS[name].search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
 
 
 def test_incomplete_read_is_retried_then_reported_as_network_error():

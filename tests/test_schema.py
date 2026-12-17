@@ -9,12 +9,12 @@ import litsearch
 
 def test_reconstruct_abstract_orders_by_position():
     inv = {"grazing": [1], "Marine": [0], "bacteria": [2]}
-    assert litsearch.reconstruct_abstract(inv) == "Marine grazing bacteria"
+    assert litsearch.providers.reconstruct_abstract(inv) == "Marine grazing bacteria"
 
 
 def test_reconstruct_abstract_empty_inputs():
-    assert litsearch.reconstruct_abstract(None) is None
-    assert litsearch.reconstruct_abstract({}) is None
+    assert litsearch.providers.reconstruct_abstract(None) is None
+    assert litsearch.providers.reconstruct_abstract({}) is None
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -30,17 +30,17 @@ def test_reconstruct_abstract_empty_inputs():
     ("&amp;lt;i&amp;gt;x&amp;lt;/i&amp;gt;", "<i>x</i>"),
 ])
 def test_strip_jats_strips_markup_and_bounds_decoding(raw, expected):
-    assert litsearch.strip_jats(raw) == expected
+    assert litsearch.providers.strip_jats(raw) == expected
 
 
 def test_norm_title_drops_punctuation_and_case():
-    assert litsearch.norm_title("MARINE protist-grazing!") == "marineprotistgrazing"
+    assert litsearch.merge.norm_title("MARINE protist-grazing!") == "marineprotistgrazing"
 
 
 def test_norm_title_none_when_nothing_remains():
-    assert litsearch.norm_title("---") is None
-    assert litsearch.norm_title(None) is None
-    assert litsearch.norm_title("") is None
+    assert litsearch.merge.norm_title("---") is None
+    assert litsearch.merge.norm_title(None) is None
+    assert litsearch.merge.norm_title("") is None
 
 
 @pytest.mark.parametrize(
@@ -58,7 +58,7 @@ def test_norm_title_none_when_nothing_remains():
     ],
 )
 def test_norm_doi_variants(raw, expected):
-    assert litsearch.norm_doi(raw) == expected
+    assert litsearch.merge.norm_doi(raw) == expected
 
 
 def test_record_defaults_are_none_not_empty():

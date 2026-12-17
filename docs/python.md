@@ -26,13 +26,34 @@ for diagnostic in result.report.diagnostics:
 payload = result.to_dict()
 ```
 
-`result.count` 为当前 `records` 长度，`result.version` 为源码版本；两者为只读属性，与 `to_dict()` 对应字段一致。构造 `SearchClient` 时完整校验 `Config` 结构（`api_keys`、`mailto`、`output_dir`、`default_sources`、`presets`），不合法抛出 `ConfigError`；`search()` 按实际 `sources` 检查必需凭据。`QueryPlan.sources` 为必传参数（Python 直接调用不自动读取 `Config.default_sources`）。Crossref、Europe PMC 可使用空 `Config()`，OpenAlex `search` 需要 key；`explain` 可离线调用。
+`result.count` 为当前 `records` 长度，`result.version` 为源码版本；两者为只读属性，与 `to_dict()` 对应字段一致。构造 `SearchClient` 时完整校验 `Config` 结构（`api_keys`、`mailto`、`output_dir`、`default_sources`、`presets`、`ui_port`），不合法抛出 `ConfigError`；`search()` 按实际 `sources` 检查必需凭据。`QueryPlan.sources` 为必传参数（Python 直接调用不自动读取 `Config.default_sources`）。Crossref、Europe PMC 可使用空 `Config()`，OpenAlex `search` 需要 key；`explain` 可离线调用。
 
 `queries`、`sources`、`exclude` 是字符串数组；`require` 是 OR 词组数组，外层按 AND 组合。数量必须为整数，`oa_only` / `strict_filters` 为布尔值。直接 Python 调用和 CLI 共用检索意图校验。
 
 `concepts` 为同义词组数组，用于查询编译与可选主题排序，保留缺少部分概念证据的候选；`require` 用于硬过滤。至少提供一个非空 `queries` 或 `concepts`（只有概念组时显式传入 `queries=[]`）。来源编译与字段过滤规则见 [CLI 文档](usage.md#概念查询与主题排序)。
 
 需要配置文件发现时显式调用 `load_config(Path(...))`。离线预检可调用 `client.explain(plan)`，返回独立副本，其中 `compiled_queries` 给出逐来源查询、`sources[]` 包含各源 `query_count` 与 `filter_execution`。`explain` 保留全部诊断供检查，严格模式下 `strict_filters` 的拒绝在 `search()` 联网前执行。
+
+## 并发、取消与配置
+
+`SearchClient(config, http=None, *, retry=None, cancel_event=None, on_progress=None)` 支持传入 `threading.Event` 和接收 `SearchProgress` 的回调。`capture` 与 `search` 按来源并发，源内查询及分页顺序执行。注入的 opener 和回调可能由不同来源线程同时调用。记录、执行统计与诊断按 `QueryPlan.sources` 声明顺序汇总。来源失败会设置共享事件并中止其他来源，抛出原始 `NetworkError`。
+
+```python
+from threading import Event
+from litsearch import Config, QueryPlan, SearchClient, SearchProgress
+
+stop = Event()
+
+def progress(update: SearchProgress) -> None:
+    print(update.stage, update.source, update.query_index, update.query_count, update.fetched_count)
+
+client = SearchClient(Config(), cancel_event=stop, on_progress=progress)
+snapshot = client.capture(QueryPlan(["marine bacteria"], ["crossref", "europepmc"]))
+```
+
+`fetch` 的查询序号从 1 开始，`fetched_count` 为当前来源累计抓取量。`merge` 的计数为全部来源合计。外部线程调用 `stop.set()` 可打断默认礼貌等待与重试退避，调用方接收 `SearchCancelled`。正在传输的请求会等到返回或触发 `Http.timeout`。每次独立任务使用新的事件。
+
+`load_config(cwd, env=None, *, port=None)` 按[配置优先级](usage.md#本地文献工作台)解析 `Config.ui_port`。`origins["ui.port"]` 标记显式来源，未指定时使用 18421。`litsearch.config.save_user_config` 只更新传入的用户设置。`openalex_key=None` 或留空保留原值，`clear_key=True` 显式清除。邮箱传空串移除用户级有效值。保存时会重排 TOML 并移除注释。
 
 ## 快照与离线筛选
 
@@ -61,6 +82,8 @@ if page["next_cursor"]:
 - `Snapshot.from_dict` 接收快照格式 `snapshot_schema_version: 1` 和检索结果 `schema_version: 1`，结构或版本错误抛 `UsageError`。快照的 `snapshot_id` 标识集合，`content_version` 校验所保存的内容，`parent_snapshot_id` 表示派生来源。
 - `snapshot.records` 提供完整候选，每项是含 `rec_id` 和 `record` 的 `Candidate`。同一 `Record` 可对应不同候选 ID。修改候选后调用 `snapshot.screen()` 重新筛选，从第一页开始读取。
 - `ScreeningRules` 接收 `require`、`exclude`、`concepts`、`sort`、`max_results`、`work_types`、`journals` 和 `ancillary`。类型与期刊分面中，`@unknown` 选择缺失值，`@Unknown` 匹配同名元数据。默认使用保存的概念组，显式 `concepts=[]` 清空它们。排序回退到 require，其次从快照的原始检索词提取。旧结果支持保存的或显式指定的概念组，来源查询仅用于追溯。
+- `ScreeningRules` 和 `QueryPlan` 均接受 `local_text`、`has_abstract`、`only_a`，分别用于题录与摘要子串查找、摘要筛选和 A 桶筛选。这些条件与本地分面一起在主题过滤和排序前生效。`capture` 保留完整候选。
+- `result.report()` 按当前筛选结果构建 `Report`。`result.review(record)` 返回复核桶、原因列表和摘要状态。
 - `result.records` 提供当前排序及展示截断后的候选。`result.details(ids)` 可访问完整快照的指定 ID；对通过筛选的记录，展示截断前计算的排序分同样可用。也可直接调用 `snapshot.details(ids, rules=...)`。
 - `result.digest(bucket="B")` 读取通过分面和排除规则的 B 桶，A 和 C 桶采用相同入口。分页参数沿用普通 Digest，续页绑定桶。桶内排序基于通过分面和排除规则的整个集合，应用于 `require` 和 `max_results` 之前。
 - 三种视图返回可直接序列化的字典，`rules_version` 标识生效的筛选规则。Digest 与详情返回 `records` 及 `next_cursor`，续页绑定快照内容与当前规则。详情还绑定 ID 顺序。CLI 使用 `json.dumps(view, ensure_ascii=False, separators=(",", ":")) + "\n"` 输出以满足字节上限。摘要偏移为 Python 字符串索引，`matched_groups` 为从 1 开始的排序词组编号，最多显示前 64 项，`matched_group_count` 给出完整命中数。有效主题组缺失时，`concept_coverage` 为 `null`。[上限与统计口径](usage.md#保存候选与离线筛选)
@@ -78,9 +101,9 @@ if page["next_cursor"]:
   - `budget_skipped`：因预算耗尽而跳过的候选数。
   - 已有摘要或无 DOI 的记录不进入上述计数；预算为 `0` 时跳过该阶段。
 
-`SearchClient.enrich_snapshot(snapshot, rec_ids, *, budget=None, rules=None) -> Snapshot` 为所选的缺摘要 B 桶候选查询 Europe PMC。`rec_ids` 按列表顺序消费新 DOI 预算，默认上限为 ID 数。`budget=0` 可用已有缓存填充候选。同一 DOI 的多个候选共享查询结果，只有选中的空摘要会填入。`rules` 采用与 `snapshot.screen()` 相同的主题组、分面及排除规则。`require` 用于主题组回退。通过 `derived.screen(rules)` 基于新摘要重跑过滤。
+`SearchClient.enrich_snapshot(snapshot, rec_ids, *, budget=None, rules=None, only_bucket_b=True) -> Snapshot` 为所选的缺摘要 B 桶候选查询 Europe PMC。`rec_ids` 按列表顺序消费新 DOI 预算，默认上限为 ID 数。`budget=0` 可用已有缓存填充候选。同一 DOI 的多个候选共享查询结果，只有选中的空摘要会填入。`rules` 采用与 `snapshot.screen()` 相同的主题组、分面及排除规则。`require` 用于主题组回退。通过 `derived.screen(rules)` 基于新摘要重跑过滤。
 
-派生快照以新的 `snapshot_id` 与 `content_version` 交付，`parent_snapshot_id` 指向输入快照。序列化的可选 `abstract_cache` 保存规范化 DOI 到摘要文本或 `null` 的映射。缓存键缺失表示该 DOI 尚未查询。后续调用从派生快照继承这些结果。网络失败抛出 `NetworkError`，输入快照可用于重试。输入来自旧结果时，`legacy_coverage` 继续保留其覆盖范围。
+设置 `only_bucket_b=False` 可对任意缺摘要且有 DOI 的选中候选补齐。`derived.enrichment` 提供当次调用统计，正负缓存随快照序列化。\n\n派生快照以新的 `snapshot_id` 与 `content_version` 交付，`parent_snapshot_id` 指向输入快照。序列化的可选 `abstract_cache` 保存规范化 DOI 到摘要文本或 `null` 的映射。缓存键缺失表示该 DOI 尚未查询。后续调用从派生快照继承这些结果。网络失败抛出 `NetworkError`，输入快照可用于重试。输入来自旧结果时，`legacy_coverage` 继续保留其覆盖范围。
 
 ## Transport 与测试
 
@@ -101,7 +124,7 @@ result = SearchClient(Config(), http).search(
 assert result.records[0].doi == "10.1000/example"
 ```
 
-生产 HTTP 在实际请求之间等待，包括分页与重试。429/指定 5xx 与传输层故障使用退避；Retry-After 可延长等待。请求超时由 Http.timeout 配置。网络错误中的请求凭据会脱敏。
+生产 HTTP 在同一来源的实际请求之间等待，包括分页与重试。429/指定 5xx 与传输层故障使用退避；Retry-After 可延长等待。请求超时由 Http.timeout 配置。网络错误中的请求凭据会脱敏。
 
 ## JSON 结果
 
@@ -175,7 +198,7 @@ CSV 为记录导出，普通集合字段采用分号文本，映射字段及 ret
 
 ## 异常
 
-UsageError、ConfigError、NetworkError、OutputError 均继承 LitsearchError。OutputError.written 保存已经提交的文件路径；SearchClient.search 只执行检索，不产生输出文件错误。
+UsageError、ConfigError、NetworkError、SearchCancelled、OutputError 均继承 LitsearchError。OutputError.written 保存已经提交的文件路径；SearchClient.search 只执行检索，不产生输出文件错误。
 
 库调用保持异常供调用方处理；CLI 将异常映射为[退出码](usage.md#输出与错误)。任一来源网络失败时整体抛出 NetworkError。
 

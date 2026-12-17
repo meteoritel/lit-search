@@ -5,7 +5,7 @@ description: 使用 litsearch 宽召回和分级筛选文献，或从已有候�
 
 # 用 litsearch 分级筛选文献
 
-先记录研究问题、纳入与排除标准、核心与辅助证据的区别，以及检索窗口和复核预算。将概念拆成英文同义词组。下面以河口纤毛虫的重复野外采样研究为例。命令从本轮输出目录运行，`litsearch` 也可替换为 `python "仓库绝对路径/src/litsearch.py"`。将要用于审计和判读的视图 stdout 分别保存为 UTF-8 JSON，例如 `final.json` 和 `details-1.json`。
+先记录研究问题、纳入与排除标准、核心与辅助证据的区别，以及检索窗口和复核预算。将概念拆成英文同义词组。下面以河口纤毛虫的重复野外采样研究为例。在安装本仓库包的环境中，从本轮输出目录运行命令，`litsearch` 也可替换为 `python -m litsearch`。将要用于审计和判读的视图 stdout 分别保存为 UTF-8 JSON，例如 `final.json` 和 `details-1.json`。
 
 ## 1. 预检并保存宽召回候选
 

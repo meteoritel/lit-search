@@ -18,14 +18,16 @@ uv run --locked --extra dev python scripts/check.py
 ## 职责与数据流
 
 ```text
-CLI → 配置发现 / 参数解析 → QueryPlan
-    → SearchClient.search → 来源适配 → Http
-                         → 身份合并 / 按需补摘要 → Http
-                         → 主题过滤 / 排序 / 截断 → SearchResult
-    → 渲染 / 终端与文件交付
+cli → config → QueryPlan → SearchClient.search → SearchResult → render
+ui.server → ui.workspace → SearchClient.capture → Snapshot → screen → ui.views
+                       ↘ SearchClient.enrich_snapshot → 派生 Snapshot
+SearchClient → providers → http
+             → merge → ranking / screening
 ```
 
-`src/litsearch.py` 同时提供单文件运行、CLI 和 import 入口。SearchClient 负责完整检索；CLI 负责输入组织与交付副作用；来源适配隐藏查询、分页和字段差异；Http 支持 urllib 与测试 opener。
+`src/litsearch` 顶层维护公开 Python 导入契约，`__main__` 运行 CLI。基础类型在 `models` 中。`client` 按来源分配独立限速的传输对象，按计划顺序合并结果。`providers` 封装来源查询、分页和字段映射。`screening` 负责快照验证、重筛、复核证据、视图与报告。`render` 负责格式渲染和 CLI 文件输出。
+
+`ui` 从包内 `assets` 读取原生 HTML、CSS、ES Modules 和图标。`ui.server` 仅绑定回环地址，首页注入进程令牌，业务请求验证 Host、同源信息及令牌。`ui.workspace` 在锁内切换当前任务和快照，网络请求在锁外执行。`ui.views` 对完整候选分页，导出按同一筛选规则渲染浏览器附件。核心模块不依赖浏览器或终端入口。
 
 配置和检索意图共用校验规则。合并保留来源身份、逐查询排名与摘要来源；False 和 0 是有效值。主题过滤在合并和摘要补齐后执行；补摘要不增加检索投票，RRF 按独立来源与查询计票。契约见 [Python 文档](python.md)与 [CLI 文档](usage.md)。
 
@@ -33,17 +35,19 @@ CLI → 配置发现 / 参数解析 → QueryPlan
 
 检索测试使用离线 opener 与内存响应，未安排的额外请求会使测试失败。正常请求等待与重试等待均受测试控制。新增网络行为应提供明确响应，并覆盖请求映射、异常结构、分页结束与诊断。
 
+多源响应使用 `RouterOpener` 按主机分队列。`tests/test_ui.py` 在临时配置目录启动 `127.0.0.1:0`，用真实 HTTP 请求覆盖任务切换、鉴权、配置、导入导出和标签页生命周期。可在仓库根目录运行 `python .agents/skills/litsearch-workflow/scripts/check_example.py` 检查 Agent 快照交接。
+
 业务规则优先经过 `SearchClient.search` 或 CLI 验证；合并、文本匹配和排序保留有独立业务意义的单元回归。`tests/fixtures` 保存现役响应样例，以及摘要补齐回归使用的固定元数据和标签。
 
 ## 版本与分发
 
-版本的唯一来源是源码中的 `__version__`，setuptools 从该属性生成元数据。wheel 包含运行模块与分发元数据；sdist 包含源码、现役测试及 fixtures、用户文档、环境变量模板和统一验收脚本。本地专题预设保存在受 Git 忽略的 `.local/presets/`；资料与计划档案、本地测试配置均不进入分发包。
+版本的唯一来源是源码中的 `__version__`，setuptools 从该属性生成元数据。wheel 包含标准包、离线静态资源、双入口与分发元数据；sdist 包含源码、现役测试及 fixtures、用户文档、环境变量模板和统一验收脚本。本地专题预设保存在受 Git 忽略的 `.local/presets/`；资料与计划档案、本地测试配置均不进入分发包。
 
-统一验收在临时隔离环境离线安装当前 wheel，核对版本、安装后的 import 与 CLI、离线检索 JSON、配置解释、CP936 默认环境下的 UTF-8 输出、CSV stdout 与文件字节一致性，以及复制后的单文件运行；同时检查发布 tag 的接受与拒绝、sdist 资源与许可证元数据。构建产物位于 `dist/`。
+统一验收在临时隔离环境离线安装当前 wheel，核对版本、安装后的 import 与 CLI、离线检索 JSON、配置解释、CP936 默认环境下的 UTF-8 输出、CSV stdout 与文件字节一致性，以及 `python -m litsearch`、`litsearch-ui` 和包内资源读取；同时检查发布 tag 的接受与拒绝、sdist 资源与许可证元数据。构建产物位于 `dist/`。
 
 ### Windows x64 便携包
 
-便携版使用 Windows x64 Python 3.12 和 PyInstaller `onedir`，自带解释器及运行依赖。PyInstaller 属于锁定的 `release` 开发依赖组，按 Windows / Python 3.12 条件安装；wheel 的运行时依赖保持为空。
+便携版使用 Windows x64 Python 3.12 和 PyInstaller `onedir`，`scripts/portable.spec` 使用独立的 Analysis 和 EXE 生成控制台与图形入口，单次 COLLECT 将解释器和前端资源放入共享的 `_internal/`。PyInstaller 属于锁定的 `release` 开发依赖组，按 Windows / Python 3.12 条件安装；wheel 的运行时依赖保持为空。
 
 在 Windows x64 上执行：
 
@@ -55,9 +59,9 @@ uv run --locked --python 3.12 --extra dev --group release python scripts/release
 
 `scripts/release.py` 复用源码版本，检查 wheel 与当前源码一致，在临时目录构建便携包，附入 README、项目及 Python/PyInstaller 许可证、`.env.example` 和 CLI/Python 文档。构建过程只复制明确列出的用户资料，不读取本机凭据文件。
 
-验收从 ZIP 解压产物，在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现。所有检查通过后才替换 `dist/release/` 中的发布附件：
+验收从 ZIP 解压产物，在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现。图形入口以 `--port <空闲端口> --no-browser` 启动，验证健康响应、首页令牌、静态资源、初始化与显式退出。wheel 和便携包同时检查凭据文件及外链资源。所有检查通过后才替换 `dist/release/` 中的发布附件：
 
-- `litsearch-<版本>-windows-x64.zip`：完整的 `litsearch/` 目录，包含 `litsearch.exe`、`_internal/` 和随附资料。
+- `litsearch-<版本>-windows-x64.zip`：完整的 `litsearch/` 目录，包含 `litsearch-ui.exe`、`litsearch.exe`、`_internal/` 和随附资料。
 - `litsearch-<版本>-py3-none-any.whl`、`litsearch-<版本>.tar.gz`：已验收的 Python 分发产物。
 
 ### GitHub Release
@@ -80,7 +84,7 @@ git push origin v0.5.0
 ## 文档与计划
 
 - README 提供安装与最短调用路径。
-- usage.md 维护 CLI、配置、筛选、排序和输出规则；python.md 维护 Python 接口与结果契约。
+- usage.md 维护工作台、CLI、配置、筛选、排序和输出规则；python.md 维护 Python 接口与结果契约。
 - docs/agents 维护 Agent 工作流约定，AGENTS.md 提供规则入口。
 - 临时实施计划放入 docs/plans；完成验收后移至受 Git 忽略的 `.local/archive/`，按日期与主题归档。
 - 停用的研究报告和评测资料保存在 `.local/archive/`。正式文档和代码注释只描述当前已确认行为。

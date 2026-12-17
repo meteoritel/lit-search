@@ -1,10 +1,10 @@
 # litsearch
 
-多源文献检索 CLI 与 Python Module，Python 3.12+，运行时仅使用标准库。
+多源文献检索本地 Web UI、CLI 与 Python Module，Python 3.12+，运行时仅使用标准库。
 
 - 安装开发依赖与统一验收见 [开发文档](docs/development.md#环境与检查)。本地和 CI 均运行 scripts/check.py。
 - 修改检索流程、结果字段或配置时，先读 [Python 契约](docs/python.md) 与 [CLI 规则](docs/usage.md)，同步受影响的测试和文档。
-- 保留 src/litsearch.py 的单文件交付和 import/CLI 入口；SearchClient 负责完整检索，CLI 负责终端与文件输出。
+- 源码按领域组织在 src/litsearch 包中，顶层包维持 Python 导入与 CLI 公开契约；SearchClient 负责完整检索，CLI 负责终端与文件输出，ui 子包负责本地回环 HTTP、快照工作台与浏览器下载。
 - tests 使用离线 opener 与受控等待；新增网络行为在测试中提供明确响应。
 - 版本以源码 __version__ 为准；构建与分发验收由 scripts/check.py 执行。
 - 凭据保留在环境变量或受忽略配置中，结果与错误中的请求地址脱敏。

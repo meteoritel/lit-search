@@ -11,6 +11,7 @@ from dataclasses import asdict
 import pytest
 
 import litsearch
+import litsearch.providers as providers
 from conftest import SleepRecorder, load_fixture, make_http, make_plan, make_record
 
 
@@ -56,7 +57,7 @@ def test_crossref_bad_dates_keep_network_error_and_identify_record(issued):
 
 
 def test_nullable_dates_across_pages_and_sources(monkeypatch):
-    monkeypatch.setattr(litsearch, "CROSSREF_PAGE_SIZE", 1)
+    monkeypatch.setattr(providers, "CROSSREF_PAGE_SIZE", 1)
     pages = [json.dumps({"message": {"total-results": 2, "items": [item],
                                     "next-cursor": "next"}}).encode() for item in [
         {"title": ["An identifiable work without a DOI"], "issued": {"date-parts": [[None]]}},
@@ -65,7 +66,7 @@ def test_nullable_dates_across_pages_and_sources(monkeypatch):
     pages.append(json.dumps({"hitCount": 1, "resultList": {"result": [
         {"id": "1", "source": "MED", "doi": "10.1/epmc"},
     ]}}).encode())
-    http, opener = make_http(pages)
+    http, opener = make_http({"crossref": pages[:2], "europepmc": pages[2:]})
     result = litsearch.SearchClient(litsearch.Config(), http).search(
         make_plan(sources=["crossref", "europepmc"], limit=2))
     assert len(result.records) == 3
@@ -82,7 +83,7 @@ def test_bad_crossref_doi_remains_a_network_error():
 
 
 def test_crossref_missing_titles_are_retained_with_one_diagnostic_across_pages(monkeypatch):
-    monkeypatch.setattr(litsearch, "CROSSREF_PAGE_SIZE", 3)
+    monkeypatch.setattr(providers, "CROSSREF_PAGE_SIZE", 3)
     pages = [json.dumps({"message": {"total-results": 6, "items": items,
                                     "next-cursor": "next"}}).encode() for items in [
         [{"DOI": "10.1/missing"}, {"DOI": "10.1/null", "title": None},
@@ -103,21 +104,22 @@ def test_crossref_missing_titles_are_retained_with_one_diagnostic_across_pages(m
     assert (execution.fetched_count, execution.mapped_count, execution.returned_count) == (6, 5, 5)
     assert next(record for record in result.records if record.doi == "10.1/named").work_type == "grant"
     assert sum(record["title"] is None for record in result.to_dict()["results"]) == 4
-    for rendered in [litsearch.render_csv(result.records),
-                     litsearch.render_markdown(result.report, result.records)]:
+    for rendered in [litsearch.render.render_csv(result.records),
+                     litsearch.render.render_markdown(result.report, result.records)]:
         assert "10.1/missing" in rendered
     assert opener.remaining == []
 
 
 def test_cross_source_merge_can_fill_a_crossref_missing_title():
-    http, _ = make_http([
+    http, _ = make_http({"crossref": [
         json.dumps({"message": {"total-results": 1, "items": [
             {"DOI": "10.1/shared", "is-referenced-by-count": 10},
         ]}}).encode(),
+    ], "openalex": [
         json.dumps({"meta": {"count": 1}, "results": [
             {"id": "W123", "doi": "10.1/shared", "title": "Recovered title"},
         ]}).encode(),
-    ])
+    ]})
     result = litsearch.SearchClient(litsearch.Config(api_keys={"openalex": "key"}), http).search(
         make_plan(sources=["crossref", "openalex"], strict_filters=True))
     assert result.records[0].title == "Recovered title"
@@ -129,7 +131,7 @@ def test_cross_source_merge_can_fill_a_crossref_missing_title():
 @pytest.mark.parametrize("source", ["openalex", "crossref"])
 @pytest.mark.parametrize("fetch_sort", ["relevance", "citations", "year"])
 def test_fetch_sort_preserves_query_filters_and_cursor_on_every_page(source, fetch_sort, monkeypatch):
-    monkeypatch.setattr(litsearch, "CROSSREF_PAGE_SIZE", 1)
+    monkeypatch.setattr(providers, "CROSSREF_PAGE_SIZE", 1)
     if source == "crossref":
         pages = [json.dumps({"message": {"total-results": 2, "next-cursor": "cursor+next",
                                         "items": [{"DOI": f"10.1/{i}", "title": [f"Paper {i}"]}]}}).encode()
@@ -218,7 +220,7 @@ def test_retry_after_controls_the_backoff(header, expected):
     http, _ = make_http([error, b"ok"])
     waits = SleepRecorder()
     policy = litsearch.RetryPolicy(sleep=waits, now=lambda: 0)
-    assert litsearch.request_with_backoff(http, "https://example.org", policy) == b"ok"
+    assert litsearch.http.request_with_backoff(http, "https://example.org", policy) == b"ok"
     assert waits.calls == [expected]
 
 
@@ -226,7 +228,7 @@ def test_network_errors_redact_request_credentials():
     error = urllib.error.URLError("https://example.org?api_key=secret&query=q")
     http, _ = make_http([error])
     with pytest.raises(litsearch.NetworkError) as caught:
-        litsearch.request_with_backoff(http, "https://example.org", litsearch.RetryPolicy(attempts=1))
+        litsearch.http.request_with_backoff(http, "https://example.org", litsearch.RetryPolicy(attempts=1))
     assert "secret" not in str(caught.value)
     assert "[redacted]" in str(caught.value)
 
@@ -238,7 +240,7 @@ def test_title_merge_preserves_all_identities_without_mutating_inputs():
                         source="crossref", sources=["crossref"], source_id="10.2/pub",
                         raw_work_types={"crossref": ["journal-article"]})
     before = [asdict(left), asdict(right)]
-    records, _ = litsearch.merge_records([left, right])
+    records, _ = litsearch.merge.merge_records([left, right])
     assert records[0].doi_aliases == ["10.1/pre", "10.2/pub"]
     assert records[0].source_ids == {"openalex": ["W123"], "crossref": ["10.2/pub"]}
     assert records[0].raw_work_types == {"openalex": ["preprint"], "crossref": ["journal-article"]}
@@ -247,7 +249,7 @@ def test_title_merge_preserves_all_identities_without_mutating_inputs():
 
 
 def test_conservative_merge_preserves_different_dois_and_records_title_association():
-    records, stats = litsearch.merge_records([
+    records, stats = litsearch.merge.merge_records([
         make_record(doi="10.1/pre", title="Deep sea protist grazing study"),
         make_record(doi="10.2/pub", title="Deep sea protist grazing study"),
     ], policy="doi")
@@ -277,7 +279,7 @@ def test_title_identity_normalizes_unicode_case_and_punctuation_through_search(p
 
 
 def test_repeated_source_identity_without_doi_is_merged():
-    records, stats = litsearch.merge_records([
+    records, stats = litsearch.merge.merge_records([
         make_record(title="First title", source_id="W123"),
         make_record(title="Second title", source_id="W123"),
     ], policy="doi")
@@ -286,7 +288,7 @@ def test_repeated_source_identity_without_doi_is_merged():
 
 
 def test_primary_source_id_is_not_filled_from_a_different_source():
-    records, _ = litsearch.merge_records([
+    records, _ = litsearch.merge.merge_records([
         make_record(doi="10.1/a", source_id="", citation_count=50),
         make_record(doi="10.1/a", source="crossref", sources=["crossref"],
                     source_id="10.1/a", citation_count=10),
@@ -297,7 +299,7 @@ def test_primary_source_id_is_not_filled_from_a_different_source():
 
 
 def test_openalex_distinguishes_readable_page_from_pdf():
-    record = litsearch.PROVIDERS["openalex"].map_work({
+    record = litsearch.providers.PROVIDERS["openalex"].map_work({
         "id": "W123", "title": "T", "type": "article",
         "open_access": {"is_oa": True, "oa_url": "https://example.org/read"},
         "best_oa_location": {"landing_page_url": "https://example.org/read", "pdf_url": None},
@@ -309,7 +311,7 @@ def test_openalex_distinguishes_readable_page_from_pdf():
 
 
 def test_crossref_type_is_normalized_and_pdf_does_not_imply_oa():
-    record = litsearch.PROVIDERS["crossref"].map_item({
+    record = litsearch.providers.PROVIDERS["crossref"].map_item({
         "DOI": "10.1/a", "type": "journal-article",
         "link": [{"content-type": "application/pdf", "URL": "https://example.org/a.pdf"}],
     })

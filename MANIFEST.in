@@ -1,6 +1,6 @@
 include .env.example uv.lock AGENTS.md
 recursive-include tests *.py *.json
-recursive-include scripts *.py
+recursive-include scripts *.py *.spec
 recursive-include docs *.md
 prune examples
 prune .local

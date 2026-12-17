@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="litsearch-token" content="{{TOKEN}}">
+  <title>litsearch · 文献检索</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.5-1.3 2v3.4l1.3 2-2 3.5-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.5 1.3-2v-3.4l-1.3-2 2-3.5L7 5z"/><circle cx="12" cy="12" r="3.4"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v9M6.5 5.8a9 9 0 1 0 11 0"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="filter" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0Q12 28 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v12h1"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+</svg>
+<header>
+  <div class="wrap bar">
+    <div class="brand"><img src="/logo.svg" alt="">litsearch</div>
+    <span class="brand-note">文献检索</span>
+    <div class="spacer"></div>
+    <button id="open-settings"><svg><use href="#settings"/></svg>设置</button>
+    <button id="exit"><svg><use href="#power"/></svg>退出程序</button>
+  </div>
+</header>
+<main class="wrap">
+  <form id="search-form" class="panel">
+    <div class="search-line">
+      <svg><use href="#search"/></svg>
+      <textarea id="queries" rows="1" aria-label="检索词" placeholder="输入英文关键词，例如 marine bacteria" spellcheck="false"></textarea>
+      <button type="submit" class="primary" id="submit">检索</button>
+      <button type="button" id="cancel" hidden>取消</button>
+    </div>
+    <div id="concepts"></div>
+    <div class="options">
+      <div id="sources" role="group" aria-label="数据来源">
+        <label class="chip"><input type="checkbox" value="crossref"><svg><use href="#tick"/></svg>Crossref</label>
+        <label class="chip"><input type="checkbox" value="europepmc"><svg><use href="#tick"/></svg>Europe PMC</label>
+        <label class="chip"><input type="checkbox" value="openalex" id="oa"><svg><use href="#tick"/></svg>OpenAlex<svg id="key-lock"><use href="#lock"/></svg></label>
+      </div>
+      <div class="spacer"></div>
+      <div class="tools">
+        <select id="preset" hidden aria-label="载入预设"><option value="">载入预设</option></select>
+        <button id="add" type="button"><svg><use href="#plus"/></svg>概念组</button>
+        <button id="filters" type="button" aria-expanded="false" aria-controls="criteria"><svg><use href="#filter"/></svg>筛选条件</button>
+        <button id="explain" type="button" aria-expanded="false" aria-controls="preview"><svg><use href="#eye"/></svg>查询预览</button>
+      </div>
+    </div>
+    <div id="criteria" hidden>
+      <label>发表年份<input id="year" placeholder="2021-2026 或 2024"></label>
+      <label>每源抓取量<input id="limit" type="number" min="1" required value="25"></label>
+      <label>排序方式<select id="sort">
+        <option value="hybrid">综合相关度 · Hybrid</option><option value="citations">被引次数</option>
+        <option value="year">发表年份</option><option value="relevance">来源相关度</option>
+        <option value="rrf">排名融合 · RRF</option><option value="bm25">主题匹配 · BM25</option>
+      </select></label>
+      <label class="check"><input id="oa-only" type="checkbox">仅开放获取</label>
+      <label class="wide">必须包含<input id="require" placeholder="逗号分隔同义词，分号分隔必需组"></label>
+      <label class="wide">排除词<input id="exclude" placeholder="逗号分隔，命中任一即排除"></label>
+    </div>
+    <div id="preview" hidden></div>
+    <div id="progress" role="status" hidden></div>
+  </form>
+  <p id="error" role="alert" hidden></p>
+  <section aria-labelledby="result-title">
+    <div class="section-heading">
+      <h1 id="result-title">检索结果</h1><span id="count"></span>
+      <div class="spacer"></div>
+      <div class="tools">
+        <button id="import"><svg><use href="#upload"/></svg>导入快照</button>
+        <input type="file" id="file" hidden accept=".json,application/json">
+        <button id="copy-cli" hidden><svg><use href="#code"/></svg>复制 CLI 命令</button>
+        <button id="copy-doi" hidden><svg><use href="#copy"/></svg>复制全部 DOI</button>
+        <div class="export" hidden id="export-box">
+          <button class="outline" id="export" aria-expanded="false"><svg><use href="#download"/></svg>导出 ▾</button>
+          <div class="menu" id="formats" hidden>
+            <button data-format="md">Markdown</button><button data-format="csv">CSV 表格</button>
+            <button data-format="json">结果 JSON</button><button data-format="doi">DOI 列表</button>
+            <button data-format="snapshot">完整快照 JSON</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="result-tools" hidden id="local">
+      <label class="quick"><svg><use href="#search"/></svg><input type="search" placeholder="在结果中查找" id="text" aria-label="在结果中查找"></label>
+      <label class="check"><input type="checkbox" id="has">有摘要</label>
+      <label class="check"><input type="checkbox" id="only-a">高相关 A 桶</label>
+      <div class="spacer"></div>
+      <button id="batch" class="outline" hidden></button>
+    </div>
+    <details id="notices" hidden><summary>检索提示</summary><div></div></details>
+    <div id="papers"></div>
+    <div id="empty">
+      <svg class="illustration" viewBox="0 0 240 140" aria-hidden="true">
+        <ellipse cx="119" cy="120" rx="87" ry="7" fill="#dbe9e5"/>
+        <path d="M20 83Q19 23 92 31T205 56M32 95q55-42 181 5" fill="none" stroke="#a9cfc5" stroke-dasharray="3 5"/>
+        <g fill="#84bead"><circle cx="31" cy="53" r="3"/><circle cx="192" cy="44" r="3"/><circle cx="211" cy="99" r="2"/></g>
+        <g stroke="#388279" stroke-linejoin="round" stroke-width="2" stroke-linecap="round">
+          <path d="M57 42h68l15 72H72z" fill="#a4d6c5"/>
+          <path d="m65 44 11 70h76l11-79L82 28z" fill="#d1ebe3"/>
+          <path d="M84 17h66l16 17v79H84z" fill="#fff"/>
+          <path d="M150 17v17h16" fill="#cde6df"/>
+          <path d="M98 36h32m-32 7h21M98 60h53M98 70h53M98 80h42M98 97h25" stroke="#93beb3" stroke-width="3.5"/>
+          <path d="M49 75h10m-5-5v10m123-55h8m-4-4v8" stroke="#83bda9"/>
+          <path d="m167 94 24 22" stroke="#276e67" stroke-width="10"/>
+          <circle cx="151" cy="78" r="26" fill="#9fdcc6"/>
+          <circle cx="151" cy="78" r="20" fill="#f2fcf9"/>
+          <path d="M138 78a13 13 0 0 1 13-13" fill="none" stroke="#97ccbb" stroke-width="3"/>
+        </g>
+      </svg>
+      <h2>开始检索文献</h2>
+      <p>输入英文关键词，或将快照、结果 JSON 拖到这里继续筛选</p>
+    </div>
+    <nav id="pagination" hidden><button id="prev" class="outline">上一页</button><span id="pages"></span><button id="next" class="outline">下一页</button></nav>
+  </section>
+</main>
+<dialog id="preferences" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <div class="bar"><h2 id="settings-title">设置</h2><div class="spacer"></div><button type="button" id="close" aria-label="关闭">×</button></div>
+    <p id="guide" hidden>填写 API Key 后即可选择 OpenAlex。</p>
+    <label>OpenAlex API Key<input id="key" type="password" autocomplete="new-password" placeholder="留空保持不变"></label>
+    <small id="key-origin"></small>
+    <label class="check"><input type="checkbox" id="clear-key">清除已保存的 Key</label>
+    <label>联系邮箱<input id="mailto" placeholder="可选" type="email"></label>
+    <small id="mail-origin"></small>
+    <label>启动端口<input id="port" required type="number" min="0" max="65535"></label>
+    <small id="port-origin"></small>
+    <p>端口在下次启动时生效，填 0 自动分配。保存会规范化用户配置文件，移除手写注释。</p>
+    <p id="settings-error" role="alert" hidden></p>
+    <button class="primary" type="submit">保存设置</button>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

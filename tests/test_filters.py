@@ -7,25 +7,25 @@ from conftest import make_record
 
 
 def test_split_groups():
-    assert litsearch._split_groups("a,b;c,d") == [["a", "b"], ["c", "d"]]
-    assert litsearch._split_groups("a") == [["a"]]
-    assert litsearch._split_groups("") == []
-    assert litsearch._split_groups(" A , B ; ; C ") == [["a", "b"], ["c"]]
+    assert litsearch.ranking._split_groups("a,b;c,d") == [["a", "b"], ["c", "d"]]
+    assert litsearch.ranking._split_groups("a") == [["a"]]
+    assert litsearch.ranking._split_groups("") == []
+    assert litsearch.ranking._split_groups(" A , B ; ; C ") == [["a", "b"], ["c"]]
 
 
 def test_split_or():
-    assert litsearch._split_or("a, b ,c") == ["a", "b", "c"]
-    assert litsearch._split_or("") == []
+    assert litsearch.ranking._split_or("a, b ,c") == ["a", "b", "c"]
+    assert litsearch.ranking._split_or("") == []
 
 
 def filtered_titles(text, require, exclude=()):
     record = make_record(title=text)
-    kept, _ = litsearch.apply_filters([record], require, list(exclude))
+    kept, _ = litsearch.ranking.apply_filters([record], require, list(exclude))
     return [item.title for item in kept]
 
 
 def test_require_is_or_within_group_and_and_across_groups():
-    groups = litsearch._split_groups("amplicon,asv;protist,bacteria")
+    groups = litsearch.ranking._split_groups("amplicon,asv;protist,bacteria")
     assert filtered_titles("Marine amplicon protist study", groups) == ["Marine amplicon protist study"]
     assert filtered_titles("Marine amplicon only", groups) == []
     assert filtered_titles("protist only", groups) == []
@@ -97,14 +97,14 @@ def test_apply_filters_uses_title_and_abstract():
         make_record(title="Protist grazing", abstract="marine bacteria"),
         make_record(title="Viral shunt", abstract="coastal waters"),
     ]
-    groups = litsearch._split_groups("protist;bacteria")
-    out, _ = litsearch.apply_filters(records, groups, [])
+    groups = litsearch.ranking._split_groups("protist;bacteria")
+    out, _ = litsearch.ranking.apply_filters(records, groups, [])
     assert [r.title for r in out] == ["Protist grazing"]
 
 
 def test_apply_filters_without_filters_keeps_records_and_stats():
     records = [make_record(title="A")]
-    out, stats = litsearch.apply_filters(records, [], [])
+    out, stats = litsearch.ranking.apply_filters(records, [], [])
     assert out == records
     assert stats.before == stats.after == 1
 
@@ -117,8 +117,8 @@ def test_apply_filters_reports_per_group_counts_on_the_same_input():
         make_record(title="bacteria only"),
         make_record(title="neither"),
     ]
-    groups = litsearch._split_groups("protist;bacteria")
-    out, stats = litsearch.apply_filters(records, groups, [])
+    groups = litsearch.ranking._split_groups("protist;bacteria")
+    out, stats = litsearch.ranking.apply_filters(records, groups, [])
     assert [r.title for r in out] == ["protist bacteria"]
     assert stats.before == 4
     assert stats.per_group == [2, 2]     # 各组单独能留 2 条
@@ -131,7 +131,7 @@ def test_apply_filters_reports_exclude_removals():
         make_record(title="protist grazing"),
         make_record(title="protist review"),
     ]
-    out, stats = litsearch.apply_filters(records, [["protist"]], ["review"])
+    out, stats = litsearch.ranking.apply_filters(records, [["protist"]], ["review"])
     assert [r.title for r in out] == ["protist grazing"]
     assert stats.excluded == 1
     assert stats.passed_exclude == 1
@@ -142,38 +142,38 @@ def test_apply_filters_reports_exclude_removals():
 def test_sort_by_citations():
     low = make_record(title="low", citation_count=1)
     high = make_record(title="high", citation_count=9)
-    assert [r.title for r in litsearch.sort_records([low, high], "citations")] == ["high", "low"]
+    assert [r.title for r in litsearch.ranking.sort_records([low, high], "citations")] == ["high", "low"]
 
 
 def test_sort_by_year():
     old = make_record(title="old", year=2001)
     new = make_record(title="new", year=2020)
-    assert [r.title for r in litsearch.sort_records([old, new], "year")] == ["new", "old"]
+    assert [r.title for r in litsearch.ranking.sort_records([old, new], "year")] == ["new", "old"]
 
 
 def test_sort_relevance_puts_unscored_records_last():
     scored = make_record(title="scored", relevance_score=1.0)
     unscored = make_record(title="unscored", relevance_score=None, citation_count=999)
-    out = litsearch.sort_records([unscored, scored], "relevance")
+    out = litsearch.ranking.sort_records([unscored, scored], "relevance")
     assert [r.title for r in out] == ["scored", "unscored"]
 
 
 def test_sort_relevance_orders_unscored_among_themselves_by_citations():
     a = make_record(title="a", relevance_score=None, citation_count=1)
     b = make_record(title="b", relevance_score=None, citation_count=7)
-    out = litsearch.sort_records([a, b], "relevance")
+    out = litsearch.ranking.sort_records([a, b], "relevance")
     assert [r.title for r in out] == ["b", "a"]
 
 
 def test_sort_handles_none_values_without_crashing():
     a = make_record(title="a", citation_count=None, year=None)
     b = make_record(title="b", citation_count=3, year=2020)
-    assert [r.title for r in litsearch.sort_records([a, b], "citations")] == ["b", "a"]
-    assert [r.title for r in litsearch.sort_records([a, b], "year")] == ["b", "a"]
+    assert [r.title for r in litsearch.ranking.sort_records([a, b], "citations")] == ["b", "a"]
+    assert [r.title for r in litsearch.ranking.sort_records([a, b], "year")] == ["b", "a"]
 
 
 def test_format_authors():
-    assert litsearch.format_authors([]) == ""
-    assert litsearch.format_authors(["A"]) == "A"
-    assert litsearch.format_authors(["A", "B", "C"]) == "A; B; C"
-    assert litsearch.format_authors(["A", "B", "C", "D"]) == "A et al."
+    assert litsearch.render.format_authors([]) == ""
+    assert litsearch.render.format_authors(["A"]) == "A"
+    assert litsearch.render.format_authors(["A", "B", "C"]) == "A; B; C"
+    assert litsearch.render.format_authors(["A", "B", "C", "D"]) == "A et al."

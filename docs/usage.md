@@ -1,4 +1,4 @@
-# CLI、配置与检索工作流
+# 本地工作台、CLI 与检索工作流
 
 ## 检索范围
 
@@ -14,6 +14,38 @@ litsearch --concept "South China Sea" --concept "haptophyte,Haptophyta,coccolith
 ```
 
 概念组参与来源查询和软排序；需要标题或摘要必须包含某组词时，显式增加 `--require`。来源查询语义与候选窗口见下文。
+
+## 本地文献工作台
+
+双击便携版 `litsearch-ui.exe`，或在已安装的环境运行 `litsearch-ui` / `python -m litsearch.ui`。默认打开 `http://127.0.0.1:18421/`。同端口重复启动会打开正在运行的实例。页面资源随包交付，检索和补摘要才向文献来源发送请求。
+
+```shell
+litsearch-ui --port 18422
+litsearch-ui --port 18422 --no-browser --no-auto-exit
+```
+
+- `--port` 优先于 `LITSEARCH_UI_PORT`，接下来依次读取 `LITSEARCH_CONFIG` 指定文件、用户配置、项目配置的 `[ui] port`，最后使用 `18421`。取值为整数 0 至 65535。0 由系统分配空闲端口，固定端口便于收藏书签和复用进程。
+- `--no-browser` 省略打开浏览器，`--no-auto-exit` 使后台进程在无人访问时继续运行。端口冲突可改用其他端口。启动错误记录在用户配置目录的 `litsearch-ui.log`。
+- 每个标签页独立发送心跳。关闭最后一个标签页且任务结束后，程序约 15 秒退出。异常断开的标签页约 5 分钟后过期。“退出程序”会关闭共享实例。
+- 标签页共享当前任务和内存快照。新检索取消上一项检索，成功后替换候选。导入文件直接替换候选。若另一标签页更换了快照，刷新后继续。退出前下载完整快照以保存进度。
+
+### 检索与筛选
+
+主框输入英文检索词，Shift+Enter 换行添加另一条独立查询。概念组内用逗号分隔近义词，也可以只填写概念组。点击“查询预览”离线检查编译结果与来源限制。默认勾选 Crossref、Europe PMC，配置 Key 后也勾选 OpenAlex。打开“筛选条件”可设年份、每源抓取量与仅开放获取。每源抓取量对应每个来源的每条查询上限，来源不支持的条件见预览提示。
+
+已配置命名预设时可选择载入。表单值覆盖预设，未展示的远端条件继续生效。工作台始终捕获完整窗口，按需补摘要，预设的 `max_results` 和 `enrich_abstracts` 不用于工作台检索。
+
+结果默认按 `hybrid` 排序。修改排序、包含词、排除词、结果内查找和摘要 / A 桶开关都会在当前快照上重筛。修改来源、远端条件、检索词或概念组后，点击“检索”重新抓取。点击标题访问 DOI，点击摘要展开全文。任何有 DOI 且缺摘要的记录均可单条或勾选批量补齐。已查询但无可用摘要的条目标为“未查到”，后续从快照读取缓存。
+
+### 保存与交接
+
+- 复制全部 DOI 或下载 Markdown、CSV、schema v1 结果 JSON、DOI 列表，均覆盖当前筛选结果的全部页面。下载由浏览器保存。
+- “完整快照 JSON”包含全部候选和 DOI 摘要缓存。下载后可运行 `litsearch --from-json litsearch.snapshot.json --view digest`。将 CLI 保存的快照或结果 JSON 拖到页面，或点击“导入快照”。上限为 32 MiB。缺少排名证据时默认选用 `bm25`。
+- “复制 CLI 命令”根据抓取计划和当前筛选生成命令。对补过摘要的派生快照或导入的结果 JSON，先下载完整快照，在该文件所在目录执行离线命令。Windows 使用 PowerShell，便携版命令中的 `.\litsearch.exe` 可改为程序实际路径。
+
+### 设置
+
+设置仅修改用户级 `config.toml` 的 OpenAlex Key、联系邮箱和启动端口。Key 不回显，留空保留原值，勾选清除可移除用户级 Key。端口下次启动生效。设置中标注各项生效来源，被更高优先级覆盖的值仍可保存。写入采用规范化 TOML 和原子替换，保留其他有效字段及命名预设，手写注释和排版会丢失。需要保留排版时可手动编辑配置。
 
 ## 配置发现与优先级
 
@@ -35,6 +67,7 @@ litsearch --concept "South China Sea" --concept "haptophyte,Haptophyta,coccolith
 | CROSSREF_API_KEY | 兼容配置位；公共检索请求不发送该值 |
 | CROSSREF_MAILTO / LITSEARCH_MAILTO | 联系邮箱，前者优先 |
 | LITSEARCH_OUTPUT_DIR | 默认输出目录 |
+| LITSEARCH_UI_PORT | 工作台监听端口，仅从进程环境读取 |
 | LITSEARCH_CONFIG | 显式 TOML 路径，只从进程环境读取 |
 
 `.env` 提供 `OPENALEX_API_KEY`、`CROSSREF_API_KEY`、`CROSSREF_MAILTO`、`LITSEARCH_MAILTO`、`LITSEARCH_OUTPUT_DIR` 的回退值（`CROSSREF_MAILTO` 优于 `LITSEARCH_MAILTO`）。配置文件使用 UTF-8；`.env` 兼容开头的 UTF-8 BOM，TOML 按标准解析器编码读取。
@@ -43,6 +76,9 @@ litsearch --concept "South China Sea" --concept "haptophyte,Haptophyta,coccolith
 output_dir = "output"
 mailto = "you@example.com"
 default_sources = ["openalex"]
+
+[ui]
+port = 18421
 
 [api_keys]
 openalex = "your-key"
@@ -93,6 +129,9 @@ CLI `--explain` 的 output.directory 为解析后的绝对默认输出目录，o
 | --language VALUE | 语言代码 |
 | --oa-only / --no-oa-only | 开放获取筛选 |
 | --oa-filter VALUE | OpenAlex 原始 filter；同键或同语义组覆盖结构化条件并生成 `filter_override` 诊断 |
+| --local-text TEXT | 在标题、摘要、作者、期刊、DOI 中进行忽略大小写的子串查找 |
+| --has-abstract | 仅保留有摘要的候选 |
+| --only-a | 仅保留当前主题的复核 A 桶 |
 | --require A,B | 组内 OR、组间 AND，可重复 |
 | --exclude X,Y | 命中任一排除词即剔除，可重复 |
 | --concept A,B | 同义词概念组，可重复；用于来源查询与软排序 |
@@ -128,7 +167,7 @@ CLI `--explain` 的 output.directory 为解析后的绝对默认输出目录，o
 
 ## 候选、过滤与排序
 
-`--limit` 控制每个来源/查询交给后续流程的候选窗口，`--max-results` 控制最终产出。远端候选在跨源合并后按需补摘要，执行标题/摘要主题过滤，再排序截断。
+`--limit` 控制每个来源/查询交给后续流程的候选窗口，`--max-results` 控制最终产出。各来源并发抓取，源内查询与分页按序执行。按来源声明顺序汇总合并，按需补摘要，再执行本地查找、摘要与 A 桶筛选、标题/摘要主题过滤、排序和截断。`--local-text`、`--has-abstract`、`--only-a` 同样适用于 `--from-json`。
 
 - **游标分页与扫描预算**：三源均使用游标分页。Crossref 与 Europe PMC 需要按 `--min-citations` 或 `--language` 在本地筛选时，扫描预算扩大为 `3 × limit`（保留至多 `limit` 条），并发出 `provider_warning`。`queries[]` 中的 `fetched_count`、`mapped_count`、`returned_count` 与 `stop_reason`（`limit` / `scan_budget` / `exhausted`）记录执行情况。Crossref `relevance` 抓取在所有分页明确使用 `score` 降序。
 - **抓取序 vs 展示序**：`--fetch-sort` 决定进入窗口的候选，`--sort` 只改窗口内结果的展示顺序。专题检索应保留默认 `relevance` 抓取，并显式指定 `--sort hybrid`；使用 `--fetch-sort citations` 或 `year` 仅适用于不依赖主题相关性、纯按被引或时间抓取的场景（Europe PMC 仅支持 `relevance` 抓取）。

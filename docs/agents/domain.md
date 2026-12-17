@@ -6,7 +6,7 @@
 
 探索代码库前，读取已有的 `GLOSSARY.md`，并读取 `docs/adr/` 中与当前任务相关的 ADR。
 
-当前未设置术语表和 ADR。需要独立记录时，根目录 `GLOSSARY.md` 保存已确认术语，`docs/adr/` 保存已确定的架构决策；由 `domain-modeling` 按需创建。
+当前未设置 `GLOSSARY.md`；已确定的架构决策记录在 `docs/adr/`。需要独立记录术语或新增架构决策时，由 `domain-modeling` 按需维护。
 
 ## 术语与决策
 
