@@ -5,6 +5,16 @@ on:
     branches: ["**"]
   pull_request:
   workflow_call:
+    inputs:
+      skip_macos:
+        description: "Skip the standalone macOS check job when the caller validates and builds on macOS in a single runner"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -12,14 +22,12 @@ permissions:
 jobs:
   check:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.12", "3.14"]
-        include:
-          - os: macos-latest
-            python: "3.12"
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
@@ -37,3 +45,16 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
           if-no-files-found: error
+
+  check-macos:
+    if: ${{ !inputs.skip_macos }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - run: uv run --locked --extra dev python scripts/check.py

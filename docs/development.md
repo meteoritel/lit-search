@@ -69,9 +69,9 @@ Windows 便携包使用标准 ZIP 归档并校验 PE 子系统与 `python312.dll
 
 ### GitHub Release
 
-`.github/workflows/release.yml` 在推送 `v*` tag 时触发。工作流先在 `verify-tag` 作业快速核对 tag 严格等于 `v<源码 __version__>`，不匹配立即失败；随后调用完整 CI 矩阵，再在 `windows-latest` 与 `macos-latest` 并行取已验收的 wheel 和 sdist 构建并验收对应平台的便携 ZIP（macOS 构建前拉取与当前 Python 补丁版本一致的 CPython `LICENSE` 并通过 `--python-license` 传入）。
+`.github/workflows/release.yml` 在推送 `v*` tag 时触发。工作流先在 `verify-tag` 作业快速核对 tag 严格等于 `v<源码 __version__>`，不匹配立即失败；随后并行启动两条链路：一条调用 CI 工作流（传入 `skip_macos: true`）执行 Windows / Linux 检查并产出 `python-distributions`，待其完成后由 `build-windows` 取回已验收的 wheel / sdist 构建并验收 Windows 便携 ZIP；另一条由 `build-macos` 在同一台 `macos-latest` 上连续完成 macOS arm64 全量 `scripts/check.py`、拉取与当前 Python 补丁版本一致的 CPython `LICENSE`（通过 `--python-license` 传入）以及便携 ZIP 构建验收，避免为检查与构建重复申请 macOS 虚拟机。
 
-发布作业只在所有构建成功后运行，汇总 `python-distributions`、`portable-windows-x64` 与 `portable-macos-arm64` 附件，使用 GitHub Actions 自动注入的 `GITHUB_TOKEN` 创建草稿 Release、上传全部附件并公开发布。只有该作业授予 `contents: write`（需确保仓库 Actions 设置允许工作流请求写权限，无需额外配置 PAT 或 PyPI 凭据）。Release 使用 GitHub 自动生成的说明，已有同名 Release 时停止，不覆盖既有附件；若创建草稿后公开阶段因瞬时网络失败，可在 GitHub 网页手动发布或删除残留草稿后重跑。
+发布作业只在 `check`、`build-windows` 与 `build-macos` 全部成功后运行，汇总 `python-distributions`、`portable-windows-x64` 与 `portable-macos-arm64` 附件，使用 GitHub Actions 自动注入的 `GITHUB_TOKEN` 创建草稿 Release、上传全部附件并公开发布。只有该作业授予 `contents: write`（需确保仓库 Actions 设置允许工作流请求写权限，无需额外配置 PAT 或 PyPI 凭据）。Release 使用 GitHub 自动生成的说明，已有同名 Release 时停止，不覆盖既有附件；若创建草稿后公开阶段因瞬时网络失败，可在 GitHub 网页手动发布或删除残留草稿后重跑。
 
 发布时先更新源码 `__version__`，提交并推送经过验收的代码，再为该提交创建对应 tag。例如源码版本为 `0.5.0` 时：
 
