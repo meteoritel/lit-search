@@ -79,7 +79,8 @@ def test_unicode_title_and_source_identity_are_preserved():
     records = [make_record(title="海洋细菌与原生生物相互作用"),
                make_record(title=None, source_id="W123")]
     merged, stats = litsearch.merge_records(records)
-    assert len(merged) == 2
+    assert {record.title for record in merged} == {"海洋细菌与原生生物相互作用", None}
+    assert any(record.source_id == "W123" for record in merged)
     assert stats.dropped_no_id == 0
 
 

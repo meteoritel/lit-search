@@ -807,21 +807,6 @@ def _term_hits(term: str, normalized: str) -> bool:
     return pattern is not None and pattern.search(normalized) is not None
 
 
-def matches(text: str, require_groups: list[list[str]],
-            exclude_terms: list[str]) -> bool:
-    """须命中所有 require 组（组内任一），且不命中任一 exclude 词。
-
-    在归一化后的文本上匹配（标点→空格、小写），单词匹配规则见 _compile_term。
-    """
-    normalized = _normalize_text(text)
-    if exclude_terms and any(_term_hits(t, normalized) for t in exclude_terms):
-        return False
-    for group in require_groups:
-        if not any(_term_hits(t, normalized) for t in group):
-            return False
-    return True
-
-
 def _record_text(rec: Record) -> str:
     return f"{rec.title or ''} {rec.abstract or ''}"
 

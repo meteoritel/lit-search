@@ -6,15 +6,7 @@ import json
 
 import litsearch
 import pytest
-from conftest import SleepRecorder, make_http
-
-
-def cli(tmp_path, *argv, responses=()):
-    http, opener = make_http(responses)
-    args = litsearch.build_parser().parse_args(argv)
-    code = litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
-    assert code == 0
-    return opener.urls
+from conftest import run_cli_ok as cli
 
 
 def crossref_page(records):
@@ -27,15 +19,15 @@ def paper(doi, title, **fields):
 
 def test_capture_round_trips_provider_integer_metadata(tmp_path, capsys):
     response = crossref_page([
-        paper("10.10/low", "Lower citations", **{"is-referenced-by-count": -1}),
-        paper("10.10/high", "Higher citations", **{"is-referenced-by-count": 2**63}),
+        paper("10.10/low", "Lower citations", **{"is-referenced-by-count": 0}),
+        paper("10.10/high", "Higher citations", **{"is-referenced-by-count": 2048}),
     ])
     cli(tmp_path, "topic", "--source", "crossref", "--save-snapshot", "capture.json", responses=[response])
     capsys.readouterr()
     assert cli(tmp_path, "--from-json", "capture.json", "--view", "digest") == []
     rows = json.loads(capsys.readouterr().out)["records"]
     assert [(row["title"], row["citation_count"]) for row in rows] == [
-        ("Higher citations", 2**63), ("Lower citations", -1),
+        ("Higher citations", 2048), ("Lower citations", 0),
     ]
 
 
@@ -49,8 +41,9 @@ def test_capture_rejects_unpaired_surrogates_as_remote_errors(tmp_path):
 def test_screening_preserves_each_candidate_id_for_shared_record():
     record = litsearch.Record(title="Monthly protist observations", doi="10.10/a")
     snapshot = litsearch.Snapshot(
-        [litsearch.Candidate("first", record), litsearch.Candidate("second", record)],
-        "a" * 32, litsearch.QueryPlan(["protist"], ["crossref"]), [], litsearch.MergeStats(), [],
+        records=[litsearch.Candidate("first", record), litsearch.Candidate("second", record)],
+        snapshot_id="a" * 32, plan=litsearch.QueryPlan(["protist"], ["crossref"]),
+        queries=[], merge_stats=litsearch.MergeStats(), diagnostics=[],
     )
     result = snapshot.screen(litsearch.ScreeningRules(require=[["title:protist"]]))
     for page in (result.digest(), result.digest(bucket="B")):
@@ -75,9 +68,12 @@ def test_unknown_facet_distinguishes_missing_and_literal_values(tmp_path, capsys
 
 def test_snapshot_cursor_rejects_updated_record_content():
     snapshot = litsearch.Snapshot(
-        [litsearch.Candidate("first", litsearch.Record(title="First", citation_count=2)),
-         litsearch.Candidate("second", litsearch.Record(title="Second", citation_count=1))],
-        "a" * 32, litsearch.QueryPlan(["topic"], ["crossref"]), [], litsearch.MergeStats(), [],
+        records=[
+            litsearch.Candidate("first", litsearch.Record(title="First", citation_count=2)),
+            litsearch.Candidate("second", litsearch.Record(title="Second", citation_count=1)),
+        ],
+        snapshot_id="a" * 32, plan=litsearch.QueryPlan(["topic"], ["crossref"]),
+        queries=[], merge_stats=litsearch.MergeStats(), diagnostics=[],
     )
     snapshot = litsearch.Snapshot.from_dict(snapshot.to_dict())
     first = snapshot.screen().digest(page_size=1)

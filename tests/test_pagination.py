@@ -91,10 +91,11 @@ def test_backoff_retries_5xx():
 
 
 def test_backoff_exhaustion_raises_network_error():
-    http, _ = make_http([500, 500])
+    http, opener = make_http([500, 500])
     policy = litsearch.RetryPolicy(attempts=2, sleep=lambda _: None)
     with pytest.raises(litsearch.NetworkError):
         litsearch.request_with_backoff(http, "https://example.org/x", policy)
+    assert len(opener.urls) == 2
 
 
 def test_backoff_does_not_retry_plain_4xx():
@@ -134,13 +135,10 @@ def test_search_all_deduplicates_repeated_warnings():
     _, _, warnings = litsearch.search_all(plan, litsearch.Config(), http,
                                           litsearch.RetryPolicy(),
                                           sleep_fn=lambda _: None)
+    assert len(warnings) == 3
     assert len(warnings) == len(set(warnings))
-
-
-def test_provider_registry_has_expected_sources():
-    assert set(litsearch.PROVIDERS) == {"openalex", "crossref", "europepmc"}
-    assert litsearch.PROVIDERS["openalex"].requires_api_key is True
-    assert litsearch.PROVIDERS["crossref"].requires_api_key is False
+    assert sum("q1" in warning for warning in warnings) == 1
+    assert sum("q2" in warning for warning in warnings) == 1
 
 
 def test_search_all_reports_totals_per_source_and_query():

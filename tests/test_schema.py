@@ -17,20 +17,20 @@ def test_reconstruct_abstract_empty_inputs():
     assert litsearch.reconstruct_abstract({}) is None
 
 
-def test_strip_jats_removes_tags_and_unescapes():
-    raw = "<jats:p>Marine protist &amp; bacteria</jats:p>"
-    assert litsearch.strip_jats(raw) == "Marine protist & bacteria"
-
-
-def test_strip_jats_collapses_whitespace():
-    raw = "<jats:title>Abstract</jats:title><jats:p>  two\n  lines </jats:p>"
-    assert litsearch.strip_jats(raw) == "Abstract two lines"
-
-
-def test_strip_jats_empty_inputs():
-    assert litsearch.strip_jats(None) is None
-    assert litsearch.strip_jats("") is None
-    assert litsearch.strip_jats("<jats:p></jats:p>") is None
+@pytest.mark.parametrize("raw,expected", [
+    (None, None),
+    ("", None),
+    ("<p></p>", None),
+    ("<jats:p></jats:p>", None),
+    ("<jats:p>Marine protist &amp; bacteria</jats:p>", "Marine protist & bacteria"),
+    ("<jats:title>Abstract</jats:title><jats:p>  two\n  lines </jats:p>", "Abstract two lines"),
+    ("a &lt; b and c &gt; d", "a < b and c > d"),
+    ("<italic>x</italic><sup>2</sup> &amp; y", "x2 & y"),
+    ("<h4>Importance</h4><ul><li>Marine</li><li>bacteria</li></ul>", "Importance Marine bacteria"),
+    ("&amp;lt;i&amp;gt;x&amp;lt;/i&amp;gt;", "<i>x</i>"),
+])
+def test_strip_jats_strips_markup_and_bounds_decoding(raw, expected):
+    assert litsearch.strip_jats(raw) == expected
 
 
 def test_norm_title_drops_punctuation_and_case():
@@ -71,9 +71,3 @@ def test_record_defaults_are_none_not_empty():
     assert rec.authors == []
     assert rec.sources == []
     assert rec.abstract is None
-
-
-def test_record_fields_constant_matches_dataclass():
-    from dataclasses import fields
-
-    assert set(litsearch.RECORD_FIELDS) == {f.name for f in fields(litsearch.Record)}

@@ -39,7 +39,7 @@ def test_retrieval_ranks_are_global_across_pages():
 
 
 @pytest.mark.parametrize("sort", ["bm25", "hybrid"])
-def test_field_ranking_prefers_title_evidence_and_explains_missing_abstract(sort):
+def test_relevant_record_outranks_irrelevant_and_explains_missing_abstract(sort):
     http, _ = make_http([page([
         item("10.1/noise", "Ocean circulation", 1000, **{"is-referenced-by-count": 500}),
         item("10.1/target", "Protist seasonal communities", 1,
@@ -50,6 +50,22 @@ def test_field_ranking_prefers_title_evidence_and_explains_missing_abstract(sort
     assert result.records[0].doi == "10.1/target"
     assert result.records[0].ranking_evidence["matched_groups"]
     assert result.records[1].ranking_evidence["abstract_missing"] is True
+
+
+def test_bm25_title_weight_outweighs_abstract_evidence():
+    http, _ = make_http([page([
+        item("10.1/title", "Protist"),
+        item("10.1/abstract", "Other", abstract="Protist"),
+        item("10.1/filler", "Filler", abstract=" ".join(["filler"] * 10)),
+    ])])
+    result = litsearch.SearchClient(litsearch.Config(), http).search(make_plan(
+        queries=["protist"], sources=["crossref"], sort="bm25"))
+    by_doi = {record.doi: record for record in result.records}
+    title_hit = by_doi["10.1/title"]
+    abstract_hit = by_doi["10.1/abstract"]
+    assert title_hit.ranking_evidence["matched_groups"][0].keys() == {"title"}
+    assert abstract_hit.ranking_evidence["matched_groups"][0].keys() == {"abstract"}
+    assert title_hit.ranking_score > abstract_hit.ranking_score
 
 
 def test_field_scoped_require_and_exclude():
@@ -75,6 +91,32 @@ def test_topic_ranking_prefers_complete_concept_evidence(sort):
         queries=[], sources=["crossref"], sort=sort,
         concepts=[["protist"], ["seasonal"], ["marine"]]))
     assert result.records[0].doi == "10.1/complete"
+    by_doi = {record.doi: record for record in result.records}
+    assert by_doi["10.1/complete"].ranking_evidence["concept_coverage"] == 1.0
+    assert by_doi["10.1/partial"].ranking_evidence["concept_coverage"] == pytest.approx(1 / 3)
+
+
+def test_bm25_concept_coverage_can_change_ranking_outcome():
+    items = [
+        item("10.1/complete", "Other", abstract="Protist seasonal marine"),
+        item("10.1/partial", "Protist protist protist protist"),
+    ]
+    items.extend(
+        item(f"10.9/f{index}", f"filler{index} " + " ".join(["filler"] * 100),
+             abstract="filler filler filler")
+        for index in range(8)
+    )
+    response = page(items)
+    http, _ = make_http([response, response])
+    result = litsearch.SearchClient(litsearch.Config(), http).search(make_plan(
+        queries=[], sources=["crossref"], concepts=[["protist"], ["seasonal"], ["marine"]], sort="bm25"))
+    by_doi = {record.doi: record for record in result.records}
+    complete, partial = by_doi["10.1/complete"], by_doi["10.1/partial"]
+    assert partial.ranking_evidence["bm25"] > complete.ranking_evidence["bm25"]
+    assert complete.ranking_evidence["concept_coverage"] == 1.0
+    assert partial.ranking_evidence["concept_coverage"] == pytest.approx(1 / 3)
+    assert complete.ranking_score > partial.ranking_score
+    assert [record.doi for record in result.records[:2]] == ["10.1/complete", "10.1/partial"]
 
 
 def test_crossref_malformed_score_is_reported():

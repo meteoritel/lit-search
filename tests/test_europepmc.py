@@ -42,32 +42,39 @@ def test_mapping_and_encoded_cursor_through_full_search():
 
 def test_strict_unsupported_conditions_are_rejected_before_any_source_request():
     http, opener = make_http([])
-    with pytest.raises(litsearch.UsageError, match="严格"):
+    with pytest.raises(litsearch.UsageError):
         litsearch.SearchClient(litsearch.Config(api_keys={"openalex": "key"}), http).search(
             make_plan(sources=["openalex", "europepmc"], work_type="article", strict_filters=True))
     assert opener.urls == []
 
 
 def test_local_filters_use_a_bounded_scan_and_warn():
+    plan = make_plan(sources=["europepmc"], limit=1, min_citations=10, language="en")
     http, _ = make_http([page([item(i, citedByCount=0, language="fre") for i in range(3)], total=50)])
-    result = litsearch.SearchClient(litsearch.Config(), http).search(make_plan(
-        sources=["europepmc"], limit=1, min_citations=10, language="en"))
+    result = litsearch.SearchClient(litsearch.Config(), http).search(plan)
     assert result.records == []
     assert result.report.queries[0].fetched_count == 3
     assert result.report.queries[0].stop_reason == "scan_budget"
-    warnings = [d.message for d in result.report.diagnostics if d.code == "provider_warning"]
-    assert any("--min-citations" in m for m in warnings)
-    assert any("--language" in m for m in warnings)
+    assert result.report.queries[0].filter_execution == {
+        "min_citations": "local", "language": "local",
+    }
+    warnings = [d for d in result.report.diagnostics if d.code == "provider_warning"]
+    assert len(warnings) == 2
+    assert all(d.source == "europepmc" and d.query == "q" for d in warnings)
 
 
-def test_unsupported_filter_messages_use_cli_labels():
+def test_unsupported_conditions_are_structured_in_explain():
     http, _ = make_http([])
-    explained = litsearch.SearchClient(litsearch.Config(), http).explain(make_plan(
-        sources=["europepmc"], work_type="article", institution="Uni", fetch_sort="citations"))
-    msgs = [d["message"] for d in explained["diagnostics"]]
-    assert any("--type" in m for m in msgs)
-    assert any("--institution" in m for m in msgs)
-    assert any("--fetch-sort" in m for m in msgs)
+    plan = make_plan(
+        sources=["europepmc"], work_type="article", institution="Uni", fetch_sort="citations")
+    explained = litsearch.SearchClient(litsearch.Config(), http).explain(plan)
+    assert {(d["code"], d["field"]) for d in explained["diagnostics"]} == {
+        ("unsupported_filter", "institution"),
+        ("unsupported_filter", "work_type"),
+        ("unsupported_filter", "fetch_sort"),
+    }
+    execution = explained["sources"][0]["filter_execution"]
+    assert execution["institution"] == execution["work_type"] == execution["fetch_sort"] == "unsupported"
 
 
 @pytest.mark.parametrize("payload", [
@@ -88,17 +95,37 @@ def test_topic_queries_compile_per_source_and_explain_offline():
     ])
     explanation = litsearch.SearchClient(litsearch.Config(), http).explain(plan)
     queries = explanation["compiled_queries"]
-    assert any(" OR " in row["query"] for row in queries if row["source"] == "openalex")
-    assert all(" OR " not in row["query"] and " AND " not in row["query"]
-               for row in queries if row["source"] == "crossref")
-    assert all("TITLE_ABS:" in row["query"] for row in queries if row["source"] == "europepmc")
-    assert any("seasonal" not in row["query"] for row in queries)
+    expected = {
+        "openalex": [
+            '("South China Sea" OR "Daya Bay") AND ("protist" OR "ciliate") AND ("seasonal")',
+            '("South China Sea" OR "Daya Bay") AND ("protist" OR "ciliate")',
+        ],
+        "crossref": [
+            '"South China Sea" "protist" "seasonal"',
+            '"Daya Bay" "ciliate" "seasonal"',
+            '"South China Sea" "protist"',
+        ],
+        "europepmc": [
+            '(TITLE_ABS:"South China Sea" OR TITLE_ABS:"Daya Bay") AND '
+            '(TITLE_ABS:"protist" OR TITLE_ABS:"ciliate") AND (TITLE_ABS:"seasonal")',
+            '(TITLE_ABS:"South China Sea" OR TITLE_ABS:"Daya Bay") AND '
+            '(TITLE_ABS:"protist" OR TITLE_ABS:"ciliate")',
+        ],
+    }
+    actual = {source: [row["query"] for row in queries if row["source"] == source]
+              for source in expected}
+    assert actual == expected
     assert opener.urls == []
 
 
 def test_concepts_are_soft_ranking_evidence():
-    http, _ = make_http([page([item(1)]), page([item(1), item(2, title="Physical oceanography", abstractText=None)])])
+    unrelated = item(2, title="Physical oceanography", abstractText=None)
+    http, _ = make_http([page([unrelated, item(1)]), page([unrelated, item(1)])])
     result = litsearch.SearchClient(litsearch.Config(), http).search(make_plan(
         sources=["europepmc"], queries=[], concepts=[["Daya Bay"], ["protist"], ["seasonal"]], sort="hybrid"))
-    assert len(result.records) == 2
-    assert result.records[0].doi == "10.1/1"
+    assert [record.doi for record in result.records] == ["10.1/1", "10.1/2"]
+    by_doi = {record.doi: record for record in result.records}
+    assert by_doi["10.1/1"].ranking_evidence["concept_coverage"] == 1.0
+    assert by_doi["10.1/2"].ranking_evidence["concept_coverage"] == 0.0
+    assert by_doi["10.1/1"].ranking_score > 0
+    assert by_doi["10.1/2"].ranking_score == 0

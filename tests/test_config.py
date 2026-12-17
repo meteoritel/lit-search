@@ -139,19 +139,16 @@ def test_project_local_presets_layer_under_the_user_config(tmp_path):
 # --------------------------------------------------------------------------- #
 
 def test_check_keys_raises_for_openalex_without_key():
-    with pytest.raises(litsearch.ConfigError, match="API key"):
+    with pytest.raises(litsearch.ConfigError, match="API key") as error:
         litsearch.check_keys(["openalex"], litsearch.Config())
+    message = str(error.value)
+    assert "openalex.org/settings/api" in message
+    assert "OPENALEX_API_KEY" in message
+    assert "--source crossref" in message
 
 
 def test_check_keys_allows_crossref_without_key():
     litsearch.check_keys(["crossref"], litsearch.Config())
-
-
-def test_missing_key_message_is_actionable():
-    message = litsearch.missing_key_message(litsearch.PROVIDERS["openalex"])
-    assert "openalex.org/settings/api" in message
-    assert "OPENALEX_API_KEY" in message
-    assert "--source crossref" in message
 
 
 # --------------------------------------------------------------------------- #
@@ -188,18 +185,14 @@ def test_cli_overrides_preset_and_replaces_lists_wholesale():
     assert plan.year == "2021-2026"          # 未被覆盖的仍来自 preset
 
 
-def test_preset_type_alias_maps_to_work_type():
+@pytest.mark.parametrize("preset,field,expected", [
+    ({"queries": ["q"], "type": "article"}, "work_type", "article"),
+    ({"queries": ["q"], "source": ["crossref"]}, "sources", ["crossref"]),
+])
+def test_preset_aliases_map_to_canonical_fields(preset, field, expected):
     args = litsearch.build_parser().parse_args([])
-    plan = litsearch.build_plan(args, {"queries": ["q"], "type": "article"},
-                                litsearch.Config())
-    assert plan.work_type == "article"
-
-
-def test_preset_source_alias():
-    args = litsearch.build_parser().parse_args([])
-    plan = litsearch.build_plan(args, {"queries": ["q"], "source": ["crossref"]},
-                                litsearch.Config())
-    assert plan.sources == ["crossref"]
+    plan = litsearch.build_plan(args, preset, litsearch.Config())
+    assert getattr(plan, field) == expected
 
 
 def test_preset_oa_only_can_be_switched_off_from_cli():

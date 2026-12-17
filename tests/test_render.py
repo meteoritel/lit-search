@@ -86,21 +86,18 @@ def test_markdown_default_title_falls_back_to_first_query():
 # CSV / JSON / DOI 列表
 # --------------------------------------------------------------------------- #
 
-def test_csv_header_and_row_count():
+def test_csv_header_and_list_fields():
     text = litsearch.render_csv([SAMPLE])
     header, *rows = text.splitlines()
     assert header.startswith("doi,title,year")
     assert len(rows) == 1
     assert "10.1000/aaa" in rows[0]
     assert "Alice Chen; Bo Liu; Cara Diaz; Dan Eaves" in rows[0]
-
-
-def test_csv_joins_list_fields_with_semicolons():
     rec = make_record(title="T", sources=["crossref", "openalex"],
                       authors=["A", "B"])
-    text = litsearch.render_csv([rec])
-    assert "crossref; openalex" in text
-    assert "A; B" in text
+    joined = litsearch.render_csv([rec])
+    assert "crossref; openalex" in joined
+    assert "A; B" in joined
 
 
 def test_json_payload_shape():
@@ -123,14 +120,12 @@ def test_doi_list_excludes_records_without_doi():
     assert missing == 1
 
 
-def test_doi_list_is_empty_when_nothing_qualifies():
-    text, missing = litsearch.render_doi_list([make_record(doi=None)])
-    assert text == ""
-    assert missing == 1
-
-
-def test_doi_list_of_empty_input():
-    assert litsearch.render_doi_list([]) == ("", 0)
+@pytest.mark.parametrize("records,expected", [
+    ([make_record(doi=None)], ("", 1)),
+    ([], ("", 0)),
+])
+def test_doi_list_empty_cases(records, expected):
+    assert litsearch.render_doi_list(records) == expected
 
 
 # --------------------------------------------------------------------------- #

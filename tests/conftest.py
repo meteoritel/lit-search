@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,18 @@ class SleepRecorder:
 def make_http(responses: Sequence[Any]) -> tuple[litsearch.Http, FakeOpener]:
     opener = FakeOpener(responses)
     return litsearch.Http(opener=opener, polite=0), opener
+
+
+def epmc_body(items: Sequence[Any]) -> bytes:
+    return json.dumps({"hitCount": len(items), "resultList": {"result": list(items)}}).encode()
+
+
+def run_cli_ok(tmp_path: Path, *argv: str, responses: Sequence[Any] = ()) -> list[str]:
+    http, opener = make_http(responses)
+    args = litsearch.build_parser().parse_args(argv)
+    code = litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), SleepRecorder())
+    assert code == litsearch.EXIT_OK
+    return opener.urls
 
 
 @pytest.fixture

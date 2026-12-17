@@ -53,17 +53,6 @@ def test_cleaned_title_merge_preserves_identities_and_doi_policy():
             assert result.records[0].merge_reasons == ["title"]
 
 
-@pytest.mark.parametrize("text,expected", [
-    (None, None), ("", None), ("<p></p>", None),
-    ("a &lt; b and c &gt; d", "a < b and c > d"),
-    ("<italic>x</italic><sup>2</sup> &amp; y", "x2 & y"),
-    ("<h4>Importance</h4><ul><li>Marine</li><li>bacteria</li></ul>", "Importance Marine bacteria"),
-    ("&amp;lt;i&amp;gt;x&amp;lt;/i&amp;gt;", "<i>x</i>"),
-])
-def test_text_parser_has_bounded_decoding_and_preserves_comparisons(text, expected):
-    assert litsearch.strip_jats(text) == expected
-
-
 @pytest.mark.parametrize("items,total,options,reason", [
     ([], 0, {}, "远端无命中"),
     ([{}], 1, {}, "映射未产生有效记录"),

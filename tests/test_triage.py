@@ -9,9 +9,7 @@ from urllib.parse import parse_qs, urlparse
 
 import litsearch
 import pytest
-from conftest import SleepRecorder, make_http, make_record
-from test_enrichment import epmc
-from test_screening import cli
+from conftest import SleepRecorder, epmc_body as epmc, make_http, make_record, run_cli_ok as cli
 
 
 def hit(rank, query="q", source="crossref"):
@@ -20,10 +18,13 @@ def hit(rank, query="q", source="crossref"):
 
 def save_snapshot(tmp_path, *records):
     snapshot = litsearch.Snapshot(
-        [litsearch.Candidate(f"r{index}", record) for index, record in enumerate(records, 1)],
-        "a" * 32, litsearch.QueryPlan(["protist"], ["crossref"],
-                                     concepts=[["title:protist"], ["abstract:time series"]]),
-        [], litsearch.MergeStats(total_in=len(records), total_out=len(records)), [],
+        records=[litsearch.Candidate(f"r{index}", record) for index, record in enumerate(records, 1)],
+        snapshot_id="a" * 32,
+        plan=litsearch.QueryPlan(["protist"], ["crossref"],
+                                 concepts=[["title:protist"], ["abstract:time series"]]),
+        queries=[],
+        merge_stats=litsearch.MergeStats(total_in=len(records), total_out=len(records)),
+        diagnostics=[],
     )
     path = tmp_path / "candidates.json"
     path.write_text(json.dumps(snapshot.to_dict()), encoding="utf-8")

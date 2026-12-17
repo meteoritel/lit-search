@@ -45,7 +45,11 @@ def test_openalex_url_basics():
     assert params["per_page"] == ["100"]
     assert params["cursor"] == ["*"]
     assert params["api_key"] == ["KEY"]
-    assert params["select"] == [litsearch.OPENALEX_SELECT]
+    assert {
+        "id", "doi", "title", "publication_year", "publication_date",
+        "cited_by_count", "primary_location", "authorships", "abstract_inverted_index",
+        "open_access", "type", "relevance_score", "language", "best_oa_location",
+    } <= set(params["select"][0].split(","))
 
 
 def test_openalex_single_year_becomes_full_range():
@@ -80,18 +84,15 @@ def test_decode_json_turns_non_json_body_into_network_error():
         litsearch.decode_json(b"<html>502 Bad Gateway</html>", "openalex")
 
 
-def test_openalex_search_maps_non_json_body_to_network_error():
-    plan = make_plan(limit=5)
-    http, _ = make_http([b"<html>502 Bad Gateway</html>"])
+@pytest.mark.parametrize("name,body", [
+    ("openalex", b"<html>502 Bad Gateway</html>"),
+    ("crossref", b"not json at all"),
+])
+def test_provider_search_maps_non_json_body_to_network_error(name, body):
+    plan = make_plan(sources=[name], limit=5)
+    http, _ = make_http([body])
     with pytest.raises(litsearch.NetworkError):
-        OA.search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
-
-
-def test_crossref_search_maps_non_json_body_to_network_error():
-    plan = make_plan(sources=["crossref"], limit=5)
-    http, _ = make_http([b"not json at all"])
-    with pytest.raises(litsearch.NetworkError):
-        CR.search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
+        litsearch.PROVIDERS[name].search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
 
 
 def test_incomplete_read_is_retried_then_reported_as_network_error():
@@ -145,7 +146,9 @@ def test_oa_filter_overrides_structured_and_warns():
     filt, warnings = OA.filter_string(plan)
     assert "from_publication_date:2019-01-01" in filt
     assert "from_publication_date:2024-01-01" not in filt
-    assert any("覆盖" in w for w in warnings)
+    assert OA.filter_execution(plan)["year"] == "overridden"
+    assert [(d.code, d.field) for d in OA.diagnostics(plan, "q")] == [("filter_override", "year")]
+    assert warnings
 
 
 @pytest.mark.parametrize("plan_kwargs,absent_terms", [
@@ -162,8 +165,10 @@ def test_oa_filter_semantic_group_overrides_structured(plan_kwargs, absent_terms
     for term in absent_terms:
         assert term not in filt
     assert plan.raw_filter in filt
-    assert len(warnings) == 1
-    assert "覆盖" in warnings[0]
+    field = next(key for key in plan_kwargs if key != "raw_filter")
+    assert OA.filter_execution(plan)[field] == "overridden"
+    assert [(d.code, d.field) for d in OA.diagnostics(plan, "q")] == [("filter_override", field)]
+    assert warnings
 
 
 def test_oa_filter_appends_when_no_conflict():
@@ -283,8 +288,12 @@ def test_crossref_search_warns_on_unsupported_params():
     plan = make_plan(sources=["crossref"], institution="Some Uni", oa_only=True)
     http, _ = make_http([load_fixture("crossref_page1.json")])
     result = CR.search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
-    assert any("--institution" in w for w in result.warnings)
-    assert any("--oa-only" in w for w in result.warnings)
+    modes = CR.filter_execution(plan)
+    assert modes["institution"] == modes["oa_only"] == "unsupported"
+    assert {(d.code, d.field) for d in CR.diagnostics(plan, "q")} == {
+        ("unsupported_filter", "institution"), ("unsupported_filter", "oa_only"),
+    }
+    assert result.warnings
 
 
 def test_crossref_min_citations_is_local_filter_and_warns():
@@ -292,7 +301,8 @@ def test_crossref_min_citations_is_local_filter_and_warns():
     http, opener = make_http([load_fixture("crossref_page1.json")])
     result = CR.search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
     assert [r.doi for r in result.records] == ["10.1000/aaa"]
-    assert any("本地过滤" in w for w in result.warnings)
+    assert CR.filter_execution(plan)["min_citations"] == "local"
+    assert result.warnings
     assert len(opener.urls) == 1
 
 
@@ -300,8 +310,10 @@ def test_crossref_language_is_local_filter_and_warns():
     plan = make_plan(sources=["crossref"], limit=10, language="en")
     http, _ = make_http([load_fixture("crossref_page1.json")])
     result = CR.search("q", plan, http, litsearch.RetryPolicy(), litsearch.Config())
-    assert all((r.language or "").startswith("en") for r in result.records)
-    assert any("--language" in w for w in result.warnings)
+    assert [r.doi for r in result.records] == ["10.1000/aaa"]
+    assert (result.fetched_count, result.mapped_count) == (3, 2)
+    assert CR.filter_execution(plan)["language"] == "local"
+    assert result.warnings
 
 
 def test_crossref_total_comes_from_message():

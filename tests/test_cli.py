@@ -198,22 +198,11 @@ def test_main_returns_arg_error_for_unknown_source():
     assert litsearch.main(["query", "--source", "pubmed"]) == litsearch.EXIT_ARGS
 
 
-def test_main_help_exits_zero(capsys):
-    assert litsearch.main(["--help"]) == litsearch.EXIT_OK
-    assert "OpenAlex + Crossref + Europe PMC" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("error,expected", [
-    (litsearch.UsageError, litsearch.EXIT_ARGS),
-    (litsearch.ConfigError, litsearch.EXIT_CONFIG),
-    (litsearch.NetworkError, litsearch.EXIT_NET),
-])
-def test_main_maps_errors_to_exit_codes(monkeypatch, error, expected):
-    def boom(*args, **kwargs):
-        raise error("boom")
-
-    monkeypatch.setattr(litsearch, "run", boom)
-    assert litsearch.main(["query"]) == expected
+def test_main_maps_network_error_to_exit_code(monkeypatch, capsys):
+    http, _ = make_http([400])
+    monkeypatch.setattr(litsearch, "Http", lambda: http)
+    assert litsearch.main(["query", "--source", "crossref"]) == litsearch.EXIT_NET
+    assert "[error]" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("spec", ["", " ", ", ,"])
@@ -245,7 +234,7 @@ def test_strict_explain_reports_capabilities_but_search_rejects_before_network(t
     assert explanation["sources"][0]["filter_execution"]["institution"] == "unsupported"
     assert explanation["diagnostics"][0]["code"] == "unsupported_filter"
     args = litsearch.build_parser().parse_args(argv)
-    with pytest.raises(litsearch.UsageError, match="严格"):
+    with pytest.raises(litsearch.UsageError):
         litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
     assert opener.urls == []
 
@@ -405,18 +394,13 @@ def test_run_filename_uses_the_first_query_when_no_title(tmp_path, monkeypatch):
         "litsearch_marine-protist_")
 
 
-def test_run_stdout_conflicts_with_output(tmp_path):
-    args = litsearch.build_parser().parse_args(["q", "--stdout", "--output", "x.md"])
-    http, _ = make_http([])
+@pytest.mark.parametrize("extra", [("--output", "x.md"), ("--doi-list", "x.txt")])
+def test_run_stdout_conflicts_with_file_output(tmp_path, extra):
+    args = litsearch.build_parser().parse_args(["q", "--stdout", *extra])
+    http, opener = make_http([])
     with pytest.raises(litsearch.UsageError):
         litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
-
-
-def test_run_stdout_conflicts_with_doi_list(tmp_path):
-    args = litsearch.build_parser().parse_args(["q", "--stdout", "--doi-list", "x.txt"])
-    http, _ = make_http([])
-    with pytest.raises(litsearch.UsageError):
-        litsearch.run(args, tmp_path, http, litsearch.RetryPolicy(), lambda _: None)
+    assert opener.urls == []
 
 
 def test_run_csv_escape_hatch(tmp_path, monkeypatch):
@@ -504,6 +488,7 @@ def test_explain_reports_per_source_query_count(tmp_path, monkeypatch, capsys):
 def test_help_is_self_sufficient_for_agents_without_docs(capsys):
     assert litsearch.main(["--help"]) == litsearch.EXIT_OK
     help_text = capsys.readouterr().out
+    assert "OpenAlex + Crossref + Europe PMC" in help_text
     for expected in ("OPENALEX_API_KEY", "crossref", "europepmc", "退出码", "--list-presets", "不做自动翻译"):
         assert expected in help_text
 

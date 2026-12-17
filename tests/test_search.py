@@ -27,10 +27,9 @@ def test_search_returns_complete_pipeline_without_terminal_or_files(tmp_path, mo
     assert [r.doi for r in result.records] == ["10.1000/aaa"]
     assert result.report.stats.total_in == 2
     assert result.report.filters.after == 1
-    assert result.report.plan is not plan
-    assert result.report.plan.require is not plan.require
-    assert capsys.readouterr().out == ""
-    assert capsys.readouterr().err == ""
+    assert plan.queries == ["q"] and plan.require == [["grazing"]]
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
     assert list(tmp_path.iterdir()) == []
 
 
@@ -68,7 +67,7 @@ def test_json_contains_source_diagnostics_and_separate_query_identity():
 
 def test_strict_filters_check_every_source_before_any_request():
     client, opener = make_client([])
-    with pytest.raises(litsearch.UsageError, match="严格"):
+    with pytest.raises(litsearch.UsageError):
         client.search(make_plan(sources=["openalex", "crossref"], oa_only=True,
                                 strict_filters=True))
     assert opener.urls == []

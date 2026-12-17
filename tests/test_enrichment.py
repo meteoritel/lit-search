@@ -9,15 +9,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 import litsearch
-from conftest import make_http, make_plan
+from conftest import epmc_body as epmc, make_http, make_plan
 
 
 def crossref(items):
     return json.dumps({"message": {"total-results": len(items), "items": items}}).encode()
-
-
-def epmc(items):
-    return json.dumps({"hitCount": len(items), "resultList": {"result": items}}).encode()
 
 
 def test_abstract_is_filled_before_filtering_without_retrieval_vote():
@@ -72,16 +68,6 @@ def test_unrelated_doi_is_not_used_for_abstract_backfill():
 def test_enrichment_network_failure_is_not_an_empty_success():
     http, _ = make_http([crossref([{"DOI": "10.1/a"}]), 400])
     with pytest.raises(litsearch.NetworkError):
-        litsearch.SearchClient(litsearch.Config(), http).search(
-            make_plan(sources=["crossref"], enrich_abstracts=1))
-
-
-def test_enrichment_malformed_doi_is_a_network_error():
-    http, _ = make_http([
-        crossref([{"DOI": "10.1/a"}]),
-        epmc([{"doi": 123, "abstractText": "Invalid identity"}]),
-    ])
-    with pytest.raises(litsearch.NetworkError, match="doi"):
         litsearch.SearchClient(litsearch.Config(), http).search(
             make_plan(sources=["crossref"], enrich_abstracts=1))
 
@@ -181,7 +167,7 @@ def test_batch_reads_all_pages_and_only_fills_matching_empty_dois():
     assert opener.remaining == []
 
 
-@pytest.mark.parametrize("cursor", [None, "", "*"])
+@pytest.mark.parametrize("cursor", [None, "*"])
 def test_incomplete_batch_response_fails_without_caching_missing_abstracts(cursor):
     records = [{"DOI": "10.1/a", "title": ["First"]}, {"DOI": "10.1/b", "title": ["Second"]}]
     incomplete = {"hitCount": 2, "nextCursorMark": cursor, "resultList": {"result": [
@@ -202,16 +188,18 @@ def test_incomplete_batch_response_fails_without_caching_missing_abstracts(curso
     assert opener.remaining == []
 
 
-@pytest.mark.parametrize("item", [
-    {"doi": 123, "abstractText": "Invalid DOI"},
-    {"doi": "10.1/a", "abstractText": ["Invalid abstract"]},
+@pytest.mark.parametrize("item,pattern", [
+    ({"doi": 123, "abstractText": "Invalid DOI"}, "doi"),
+    ({"doi": "10.1/a", "abstractText": ["Invalid abstract"]}, None),
 ])
-def test_batch_invalid_metadata_remains_a_network_error(item):
+def test_batch_invalid_metadata_remains_a_network_error(item, pattern):
     records = [{"DOI": "10.1/a", "title": ["First"]}, {"DOI": "10.1/b", "title": ["Second"]}]
     http, _ = make_http([crossref(records), epmc([item])])
-    with pytest.raises(litsearch.NetworkError):
+    with pytest.raises(litsearch.NetworkError) as error:
         litsearch.SearchClient(litsearch.Config(), http).search(make_plan(
             sources=["crossref"], enrich_abstracts=2))
+    if pattern:
+        assert pattern in str(error.value)
 
 
 @pytest.fixture

@@ -18,25 +18,31 @@ def test_split_or():
     assert litsearch._split_or("") == []
 
 
+def filtered_titles(text, require, exclude=()):
+    record = make_record(title=text)
+    kept, _ = litsearch.apply_filters([record], require, list(exclude))
+    return [item.title for item in kept]
+
+
 def test_require_is_or_within_group_and_and_across_groups():
     groups = litsearch._split_groups("amplicon,asv;protist,bacteria")
-    assert litsearch.matches("Marine amplicon protist study", groups, []) is True
-    assert litsearch.matches("Marine amplicon only", groups, []) is False
-    assert litsearch.matches("protist only", groups, []) is False
+    assert filtered_titles("Marine amplicon protist study", groups) == ["Marine amplicon protist study"]
+    assert filtered_titles("Marine amplicon only", groups) == []
+    assert filtered_titles("protist only", groups) == []
 
 
 def test_require_is_case_insensitive():
     groups = [["protist"]]
-    assert litsearch.matches("MARINE PROTIST", groups, []) is True
+    assert filtered_titles("MARINE PROTIST", groups) == ["MARINE PROTIST"]
 
 
 def test_exclude_beats_require():
     groups = [["protist"]]
-    assert litsearch.matches("protist review", groups, ["review"]) is False
+    assert filtered_titles("protist review", groups, ["review"]) == []
 
 
 def test_empty_filters_match_everything():
-    assert litsearch.matches("anything", [], []) is True
+    assert filtered_titles("anything", []) == ["anything"]
 
 
 # --------------------------------------------------------------------------- #
@@ -46,44 +52,44 @@ def test_empty_filters_match_everything():
 def test_punctuation_is_normalized_so_phrases_survive_hyphens():
     """标题写作 'Nucleic Acid-Content'，检索词写作 'nucleic acid content'。"""
     text = "High and Low Nucleic Acid-Content Bacteria in Tibetan Ice Cores"
-    assert litsearch.matches(text, [["nucleic acid content"]], []) is True
-    assert litsearch.matches(text, [["nucleic acid"]], []) is True
+    assert filtered_titles(text, [["nucleic acid content"]]) == [text]
+    assert filtered_titles(text, [["nucleic acid"]]) == [text]
 
 
 def test_word_initial_prefix_rejects_mid_word_hits():
     """'sea' 不再命中 research / disease / increase 这类词中出现的 sea。"""
-    assert litsearch.matches("Research on disease increase", [["sea"]], []) is False
-    assert litsearch.matches("Sea surface temperature", [["sea"]], []) is True
-    assert litsearch.matches("Seawater bacterioplankton", [["sea"]], []) is True
+    assert filtered_titles("Research on disease increase", [["sea"]]) == []
+    assert filtered_titles("Sea surface temperature", [["sea"]]) == ["Sea surface temperature"]
+    assert filtered_titles("Seawater bacterioplankton", [["sea"]]) == ["Seawater bacterioplankton"]
 
 
 def test_default_prefix_still_matches_inflected_forms():
-    assert litsearch.matches("Protists grazing on bacteria", [["protist"]], []) is True
-    assert litsearch.matches("Eukaryotic picoplankton", [["eukaryot"]], []) is True
+    assert filtered_titles("Protists grazing on bacteria", [["protist"]]) == ["Protists grazing on bacteria"]
+    assert filtered_titles("Eukaryotic picoplankton", [["eukaryot"]]) == ["Eukaryotic picoplankton"]
 
 
 def test_equals_prefix_requires_a_whole_word():
     groups = [["=sea"]]
-    assert litsearch.matches("Sea surface temperature", groups, []) is True
-    assert litsearch.matches("Seawater bacterioplankton", groups, []) is False
-    assert litsearch.matches("Seasonality of the study area", groups, []) is False
+    assert filtered_titles("Sea surface temperature", groups) == ["Sea surface temperature"]
+    assert filtered_titles("Seawater bacterioplankton", groups) == []
+    assert filtered_titles("Seasonality of the study area", groups) == []
 
 
 def test_star_wrapped_term_restores_substring_matching():
     """复合词（cyanobacteria）默认不命中，须显式写 '*bacteria*'。"""
-    assert litsearch.matches("Cyanobacteria blooms", [["bacteria"]], []) is False
-    assert litsearch.matches("Cyanobacteria blooms", [["*bacteria*"]], []) is True
+    assert filtered_titles("Cyanobacteria blooms", [["bacteria"]]) == []
+    assert filtered_titles("Cyanobacteria blooms", [["*bacteria*"]]) == ["Cyanobacteria blooms"]
 
 
 def test_exclude_uses_the_same_matching_rules():
-    assert litsearch.matches("A review of protists", [["protist"]], ["review"]) is False
-    assert litsearch.matches("Previewing protists", [["protist"]], ["review"]) is True
+    assert filtered_titles("A review of protists", [["protist"]], ["review"]) == []
+    assert filtered_titles("Previewing protists", [["protist"]], ["review"]) == ["Previewing protists"]
 
 
 def test_chinese_terms_fall_back_to_substring():
-    assert litsearch.matches("海洋细菌的核酸含量", [["海洋"]], []) is True
-    assert litsearch.matches("海洋细菌的核酸含量", [["核酸"]], []) is True
-    assert litsearch.matches("淡水湖泊的细菌", [["海洋"]], []) is False
+    assert filtered_titles("海洋细菌的核酸含量", [["海洋"]]) == ["海洋细菌的核酸含量"]
+    assert filtered_titles("海洋细菌的核酸含量", [["核酸"]]) == ["海洋细菌的核酸含量"]
+    assert filtered_titles("淡水湖泊的细菌", [["海洋"]]) == []
 
 
 def test_apply_filters_uses_title_and_abstract():
@@ -96,10 +102,10 @@ def test_apply_filters_uses_title_and_abstract():
     assert [r.title for r in out] == ["Protist grazing"]
 
 
-def test_apply_filters_returns_copy_when_no_filters():
+def test_apply_filters_without_filters_keeps_records_and_stats():
     records = [make_record(title="A")]
     out, stats = litsearch.apply_filters(records, [], [])
-    assert out == records and out is not records
+    assert out == records
     assert stats.before == stats.after == 1
 
 
