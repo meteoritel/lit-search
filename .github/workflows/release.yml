@@ -27,7 +27,15 @@ jobs:
 
   build:
     needs: [verify-tag, check]
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-latest
+            target: macos-arm64
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
@@ -39,11 +47,21 @@ jobs:
         with:
           name: python-distributions
           path: dist
-      - run: uv run --locked --extra dev --group release python scripts/release.py build
+      - name: Build and verify Windows portable archive
+        if: runner.os == 'Windows'
+        run: uv run --locked --extra dev --group release python scripts/release.py build
+      - name: Fetch matching Python license
+        if: runner.os == 'macOS'
+        run: |
+          python_version="$(uv run --locked --extra dev --group release python -c 'import platform; print(platform.python_version())')"
+          curl --retry 3 --retry-all-errors -fsSL "https://raw.githubusercontent.com/python/cpython/v${python_version}/LICENSE" -o "$RUNNER_TEMP/PYTHON-LICENSE.txt"
+      - name: Build and verify macOS portable archive
+        if: runner.os == 'macOS'
+        run: uv run --locked --extra dev --group release python scripts/release.py build --python-license "$RUNNER_TEMP/PYTHON-LICENSE.txt"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: release-files
-          path: dist/release/*
+          name: portable-${{ matrix.target }}
+          path: dist/release/litsearch-*-${{ matrix.target }}.zip
           if-no-files-found: error
 
   publish:
@@ -54,7 +72,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: release-files
+          name: python-distributions
+          path: release
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: portable-windows-x64
+          path: release
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: portable-macos-arm64
           path: release
       - name: Publish GitHub Release
         env:

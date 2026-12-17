@@ -123,7 +123,11 @@ class View:
 
 def command(snapshot: Snapshot, rules: ScreeningRules) -> str:
     plan = snapshot.plan
-    args = [r".\litsearch.exe" if getattr(sys, "frozen", False) else "litsearch"]
+    if getattr(sys, "frozen", False):
+        executable = r".\litsearch.exe" if os.name == "nt" else "./litsearch"
+    else:
+        executable = "litsearch"
+    args = [executable]
     if plan is None or snapshot.parent_snapshot_id:
         args.extend(["--from-json", SNAPSHOT_NAME, "--view", "digest"])
     else:

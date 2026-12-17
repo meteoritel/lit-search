@@ -15,10 +15,12 @@ from threading import Event, Thread
 import pytest
 from conftest import RouterOpener, epmc_body
 
-from litsearch import Http, Snapshot
+from litsearch import Http, ScreeningRules, Snapshot
 from litsearch.config import user_config_path
+from litsearch.models import MergeStats
 from litsearch.ui import existing_instance, main
 from litsearch.ui.server import IMPORT_LIMIT, LocalServer
+from litsearch.ui.views import command
 
 
 class Browser:
@@ -291,3 +293,19 @@ def test_help_uses_utf8_under_legacy_stdio_encoding(tmp_path):
     text = process.stdout.decode("utf-8")
     assert "本地文献工作台入口" in text
     assert "--no-browser" in text and "--no-auto-exit" in text
+
+
+@pytest.mark.parametrize(
+    ("frozen", "os_name", "expected"),
+    [
+        (False, "nt", "litsearch"),
+        (False, "posix", "litsearch"),
+        (True, "nt", r".\litsearch.exe"),
+        (True, "posix", "./litsearch"),
+    ],
+)
+def test_cli_command_executable_matches_frozen_platform(monkeypatch, frozen, os_name, expected):
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(os, "name", os_name)
+    snapshot = Snapshot(records=[], snapshot_id="s", plan=None, queries=[], merge_stats=MergeStats(), diagnostics=[])
+    assert command(snapshot, ScreeningRules()).split()[0] == expected

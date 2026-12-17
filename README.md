@@ -2,13 +2,13 @@
 
 多源文献检索工具，提供本地浏览器工作台、CLI 和 Python 接口。支持 OpenAlex、Crossref、Europe PMC，统一合并、补摘要、过滤和排序，输出 Markdown、JSON、CSV 或供 Zotero 导入的 DOI 列表。
 
-Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求 Python 3.12+，运行时仅使用标准库。浏览器默认用免 Key 来源和综合相关度排序。CLI 默认检索 OpenAlex，按被引数排序。
+Windows x64 与 macOS arm64 便携版自带 Python；安装 wheel 或直接运行源码时要求 Python 3.12+，运行时仅使用标准库。浏览器默认用免 Key 来源和综合相关度排序。CLI 默认检索 OpenAlex，按被引数排序。
 
 项目面向以英文术语组织的文献检索，**不支持中文数据库接入、中文分词与中英自动翻译**；中文主题请先整理为英文词或 `--concept` 概念组。CLI 中文提示、UTF-8 输入输出与中文路径均受支持。详见[检索范围](docs/usage.md#检索范围)。
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/meteoritel/lit-search/releases) 下载发布产物，无需克隆仓库。Release 提供 Windows x64 便携 ZIP、wheel 和 sdist。
+从 [GitHub Releases](https://github.com/meteoritel/lit-search/releases) 下载发布产物，无需克隆仓库。Release 提供 Windows x64 便携 ZIP、macOS arm64 便携 ZIP、wheel 和 sdist。
 
 ### Windows x64 便携版（推荐）
 
@@ -32,6 +32,18 @@ Windows x64 便携版自带 Python；安装 wheel 或直接运行源码时要求
 ~~~
 
 可把 `candidates.json` 拖进工作台。CLI 从调用目录发现项目配置，图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`。如使用这些文件，升级时一并复制。详见[工作台与配置](docs/usage.md#本地文献工作台)。
+
+### macOS arm64 便携版（Apple Silicon）
+
+使用 Finder 双击或 `ditto -x -k litsearch-<版本>-macos-arm64.zip .` 完整解压，保留其中的符号链接和可执行权限。请将 `litsearch`、`litsearch-ui` 和 `_internal/` 放在同一个 `litsearch` 文件夹中。
+
+便携版仅做 ad-hoc 签名，未经过 Apple 公证；从浏览器下载后首次启动若被 Gatekeeper 拦截，在终端执行一次：
+
+~~~shell
+xattr -cr /path/to/litsearch
+~~~
+
+在便携目录打开终端，运行 `./litsearch-ui`（或双击该程序）即可打开 [本地工作台](http://127.0.0.1:18421/)，无需安装 Python；CLI 用法与下文相同，将 `litsearch` 替换为 `./litsearch`。图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`，CLI 从调用目录发现项目配置。
 
 ### 用 wheel 安装工作台和 CLI
 

@@ -1,4 +1,4 @@
-"""Windows x64 双入口共用一个 onedir 运行时。"""
+"""双入口共用一个 onedir 运行时。"""
 
 from pathlib import Path
 

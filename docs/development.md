@@ -11,7 +11,7 @@ uv sync --locked --extra dev
 uv run --locked --extra dev python scripts/check.py
 ```
 
-`scripts/check.py` 是统一验收入口，依次执行 Ruff、mypy、pytest、`uv build` 和分发检查。任一步失败即停止。本地与 GitHub Actions 使用同一命令；CI 配置覆盖 Windows / Linux 与 Python 3.12 / 3.14，并通过 `workflow_call` 供 Release 工作流复用。
+`scripts/check.py` 是统一验收入口，依次执行 Ruff、mypy、pytest、`uv build` 和分发检查。任一步失败即停止。本地与 GitHub Actions 使用同一命令；CI 配置覆盖 Windows / Linux（Python 3.12 / 3.14）与 macOS arm64（Python 3.12），并通过 `workflow_call` 供 Release 工作流复用。
 
 定位问题时可用 `uv run --locked --extra dev python -m pytest tests/test_cli.py` 单独运行相关回归。完整验收使用统一入口。
 
@@ -45,11 +45,11 @@ SearchClient → providers → http
 
 统一验收在临时隔离环境离线安装当前 wheel，核对版本、安装后的 import 与 CLI、离线检索 JSON、配置解释、CP936 默认环境下的 UTF-8 输出、CSV stdout 与文件字节一致性，以及 `python -m litsearch`、`litsearch-ui` 和包内资源读取；同时检查发布 tag 的接受与拒绝、sdist 资源与许可证元数据。构建产物位于 `dist/`。
 
-### Windows x64 便携包
+### 便携包（Windows x64 / macOS arm64）
 
-便携版使用 Windows x64 Python 3.12 和 PyInstaller `onedir`，`scripts/portable.spec` 使用独立的 Analysis 和 EXE 生成控制台与图形入口，单次 COLLECT 将解释器和前端资源放入共享的 `_internal/`。PyInstaller 属于锁定的 `release` 开发依赖组，按 Windows / Python 3.12 条件安装；wheel 的运行时依赖保持为空。
+便携版使用 Python 3.12 和 PyInstaller `onedir`，`scripts/portable.spec` 使用独立的 Analysis 和 EXE 生成控制台与图形入口，单次 COLLECT 将解释器和前端资源放入共享的 `_internal/`。PyInstaller 属于锁定的 `release` 开发依赖组，按 Windows x64 与 macOS arm64 / Python 3.12 条件安装；wheel 的运行时依赖保持为空。
 
-在 Windows x64 上执行：
+在 Windows x64 或 macOS arm64 上执行：
 
 ```shell
 uv sync --locked --python 3.12 --extra dev --group release
@@ -57,18 +57,21 @@ uv run --locked --python 3.12 --extra dev --group release python scripts/check.p
 uv run --locked --python 3.12 --extra dev --group release python scripts/release.py build
 ```
 
-`scripts/release.py` 复用源码版本，检查 wheel 与当前源码一致，在临时目录构建便携包，附入 README、项目及 Python/PyInstaller 许可证、`.env.example` 和 CLI/Python 文档。构建过程只复制明确列出的用户资料，不读取本机凭据文件。
+`scripts/release.py` 复用源码版本，检查 wheel 与当前源码一致，在临时目录构建便携包，附入 README、项目及 Python/PyInstaller 许可证、`.env.example` 和 CLI/Python 文档。若当前 Python 安装目录不包含 `LICENSE.txt`（例如 macOS 上 `uv` 管理的独立 Python 构建），可通过 `--python-license <路径>` 显式指定与当前 Python 版本对应的 `LICENSE`。构建过程只复制明确列出的用户资料，不读取本机凭据文件。
 
-验收从 ZIP 解压产物，在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现。图形入口以 `--port <空闲端口> --no-browser` 启动，验证健康响应、首页令牌、静态资源、初始化与显式退出。wheel 和便携包同时检查凭据文件及外链资源。所有检查通过后才替换 `dist/release/` 中的发布附件：
+Windows 便携包使用标准 ZIP 归档并校验 PE 子系统与 `python312.dll`；macOS arm64 便携包使用 `ditto` 归档以保留符号链接、可执行权限与签名，并校验 `arm64` Mach-O 架构、共享运行时及 `codesign --verify --strict`。
+
+验收从 ZIP 解压产物（macOS 使用 `ditto -x -k`），在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现。图形入口以 `--port <空闲端口> --no-browser` 启动，验证健康响应、首页令牌、静态资源、初始化与显式退出。wheel 和便携包同时检查凭据文件及外链资源。所有检查通过后才替换 `dist/release/` 中的发布附件：
 
 - `litsearch-<版本>-windows-x64.zip`：完整的 `litsearch/` 目录，包含 `litsearch-ui.exe`、`litsearch.exe`、`_internal/` 和随附资料。
+- `litsearch-<版本>-macos-arm64.zip`：完整的 `litsearch/` 目录，包含 `litsearch-ui`、`litsearch`、`_internal/` 和随附资料。
 - `litsearch-<版本>-py3-none-any.whl`、`litsearch-<版本>.tar.gz`：已验收的 Python 分发产物。
 
 ### GitHub Release
 
-`.github/workflows/release.yml` 在推送 `v*` tag 时触发。工作流先在 `verify-tag` 作业快速核对 tag 严格等于 `v<源码 __version__>`，不匹配立即失败；随后调用完整 CI 矩阵，取 Windows / Python 3.12 已验收的 wheel 和 sdist，构建并验收便携 ZIP。
+`.github/workflows/release.yml` 在推送 `v*` tag 时触发。工作流先在 `verify-tag` 作业快速核对 tag 严格等于 `v<源码 __version__>`，不匹配立即失败；随后调用完整 CI 矩阵，再在 `windows-latest` 与 `macos-latest` 并行取已验收的 wheel 和 sdist 构建并验收对应平台的便携 ZIP（macOS 构建前拉取与当前 Python 补丁版本一致的 CPython `LICENSE` 并通过 `--python-license` 传入）。
 
-发布作业只在构建成功后运行，使用 GitHub Actions 自动注入的 `GITHUB_TOKEN` 创建草稿 Release、上传全部附件并公开发布。只有该作业授予 `contents: write`（需确保仓库 Actions 设置允许工作流请求写权限，无需额外配置 PAT 或 PyPI 凭据）。Release 使用 GitHub 自动生成的说明，已有同名 Release 时停止，不覆盖既有附件；若创建草稿后公开阶段因瞬时网络失败，可在 GitHub 网页手动发布或删除残留草稿后重跑。
+发布作业只在所有构建成功后运行，汇总 `python-distributions`、`portable-windows-x64` 与 `portable-macos-arm64` 附件，使用 GitHub Actions 自动注入的 `GITHUB_TOKEN` 创建草稿 Release、上传全部附件并公开发布。只有该作业授予 `contents: write`（需确保仓库 Actions 设置允许工作流请求写权限，无需额外配置 PAT 或 PyPI 凭据）。Release 使用 GitHub 自动生成的说明，已有同名 Release 时停止，不覆盖既有附件；若创建草稿后公开阶段因瞬时网络失败，可在 GitHub 网页手动发布或删除残留草稿后重跑。
 
 发布时先更新源码 `__version__`，提交并推送经过验收的代码，再为该提交创建对应 tag。例如源码版本为 `0.5.0` 时：
 

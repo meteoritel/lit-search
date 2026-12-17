@@ -17,7 +17,7 @@ litsearch --concept "South China Sea" --concept "haptophyte,Haptophyta,coccolith
 
 ## 本地文献工作台
 
-双击便携版 `litsearch-ui.exe`，或在已安装的环境运行 `litsearch-ui` / `python -m litsearch.ui`。默认打开 `http://127.0.0.1:18421/`。同端口重复启动会打开正在运行的实例。页面资源随包交付，检索和补摘要才向文献来源发送请求。
+双击便携版 `litsearch-ui.exe`（macOS 运行 `litsearch-ui`），或在已安装的环境运行 `litsearch-ui` / `python -m litsearch.ui`。默认打开 `http://127.0.0.1:18421/`。同端口重复启动会打开正在运行的实例。页面资源随包交付，检索和补摘要才向文献来源发送请求。
 
 ```shell
 litsearch-ui --port 18422
@@ -41,7 +41,7 @@ litsearch-ui --port 18422 --no-browser --no-auto-exit
 
 - 复制全部 DOI 或下载 Markdown、CSV、schema v1 结果 JSON、DOI 列表，均覆盖当前筛选结果的全部页面。下载由浏览器保存。
 - “完整快照 JSON”包含全部候选和 DOI 摘要缓存。下载后可运行 `litsearch --from-json litsearch.snapshot.json --view digest`。将 CLI 保存的快照或结果 JSON 拖到页面，或点击“导入快照”。上限为 32 MiB。缺少排名证据时默认选用 `bm25`。
-- “复制 CLI 命令”根据抓取计划和当前筛选生成命令。对补过摘要的派生快照或导入的结果 JSON，先下载完整快照，在该文件所在目录执行离线命令。Windows 使用 PowerShell，便携版命令中的 `.\litsearch.exe` 可改为程序实际路径。
+- “复制 CLI 命令”根据抓取计划和当前筛选生成命令。对补过摘要的派生快照或导入的结果 JSON，先下载完整快照，在该文件所在目录执行离线命令。Windows 使用 PowerShell，便携版命令中的 `.\litsearch.exe`（macOS 为 `./litsearch`）可改为程序实际路径。
 
 ### 设置
 

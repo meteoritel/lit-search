@@ -1,4 +1,4 @@
-"""校验发布 tag，构建并验收 Windows x64 便携包及 Release 附件。"""
+"""校验发布 tag，构建并验收当前平台（Windows x64 / macOS arm64）便携包及 Release 附件。"""
 
 from __future__ import annotations
 
@@ -91,23 +91,104 @@ def check_ui(command: Path, working: Path, env: dict[str, str], version: str) ->
                 process.kill()
 
 
-def check_portable(archive: Path, version: str) -> None:
-    with tempfile.TemporaryDirectory(prefix="litsearch-portable-check-") as directory:
-        temporary = Path(directory).resolve()
-        extracted = temporary / "解压 测试"
-        with zipfile.ZipFile(archive) as bundle:
-            assert not any(Path(name).name in {".env", "config.toml", "litsearch.toml"} for name in bundle.namelist())
-            bundle.extractall(extracted)
-        root = extracted / "litsearch"
+def portable_target() -> str:
+    machine = platform.machine().lower()
+    if sys.platform == "win32" and struct.calcsize("P") == 8 and machine in {"amd64", "x86_64"}:
+        return "windows-x64"
+    if sys.platform == "darwin" and struct.calcsize("P") == 8 and machine == "arm64":
+        return "macos-arm64"
+    raise SystemExit("便携包必须使用 Windows x64 或 macOS arm64 Python 构建。")
+
+
+def resolve_python_license(explicit: Path | None) -> Path:
+    if explicit is not None:
+        if not explicit.is_file():
+            raise SystemExit(f"指定的 Python 许可证文件不存在：{explicit}")
+        return explicit
+    base = Path(sys.base_prefix)
+    version_dir = f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    for candidate in (
+        base / "LICENSE.txt",
+        base / "lib" / version_dir / "LICENSE.txt",
+        base / "share" / "doc" / version_dir / "LICENSE.txt",
+    ):
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        f"找不到 Python 许可证文件（已检查 {base}）；"
+        "请通过 --python-license <路径> 显式指定与当前 Python 版本对应的 LICENSE。"
+    )
+
+
+def create_archive(bundle: Path, staging: Path, version: str, target: str) -> Path:
+    stem = f"litsearch-{version}-{target}"
+    if target == "windows-x64":
+        return Path(shutil.make_archive(
+            str(staging / stem), "zip", root_dir=bundle.parent, base_dir=bundle.name,
+        ))
+    archive = staging / f"{stem}.zip"
+    subprocess.run(
+        ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(bundle), str(archive)],
+        check=True,
+    )
+    return archive
+
+
+def extract_archive(archive: Path, destination: Path, target: str) -> None:
+    with zipfile.ZipFile(archive) as bundle:
+        assert not any(Path(name).name in {".env", "config.toml", "litsearch.toml"} for name in bundle.namelist())
+        if target == "windows-x64":
+            bundle.extractall(destination)
+            return
+    destination.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ditto", "-x", "-k", str(archive), str(destination)], check=True)
+
+
+def check_bundle_binaries(root: Path, target: str) -> tuple[Path, Path]:
+    if target == "windows-x64":
         command = root / "litsearch.exe"
         ui = root / "litsearch-ui.exe"
-        for path, subsystem in [(command, 3), (ui, 2)]:
+        for path, subsystem in ((command, 3), (ui, 2)):
             executable = path.read_bytes()
             pe = struct.unpack_from("<I", executable, 0x3C)[0]
             assert struct.unpack_from("<H", executable, pe + 24 + 68)[0] == subsystem
+        assert (root / "_internal/python312.dll").is_file()
+        return command, ui
+
+    command = root / "litsearch"
+    ui = root / "litsearch-ui"
+    for path in (command, ui):
+        assert path.is_file() and os.access(path, os.X_OK), path
+        archs = subprocess.run(["lipo", "-archs", str(path)], check=True, capture_output=True, text=True)
+        assert archs.stdout.split() == ["arm64"], (path, archs.stdout)
+    internal = root / "_internal"
+    assert any(
+        path.is_file() and (path.name.startswith("libpython3.12") or path.name == "Python")
+        for path in internal.rglob("*")
+    )
+    binaries = [
+        command,
+        ui,
+        *sorted(
+            path for path in internal.rglob("*")
+            if path.is_file() and not path.is_symlink()
+            and (path.suffix in {".dylib", ".so"} or path.name == "Python")
+        ),
+    ]
+    for binary in binaries:
+        subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+    return command, ui
+
+
+def check_portable(archive: Path, version: str, target: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="litsearch-portable-check-") as directory:
+        temporary = Path(directory).resolve()
+        extracted = temporary / "解压 测试"
+        extract_archive(archive, extracted, target)
+        root = extracted / "litsearch"
+        command, ui = check_bundle_binaries(root, target)
         assets = root / "_internal/litsearch/ui/assets"
         check_assets({path.name: path.read_bytes() for path in assets.iterdir()})
-        assert (root / "_internal/python312.dll").is_file()
         for relative in ("LICENSE", "PYTHON-LICENSE.txt", "PYINSTALLER-LICENSE.txt", "README.md",
                          ".env.example", "docs/usage.md", "docs/python.md"):
             assert (root / relative).is_file(), relative
@@ -117,10 +198,14 @@ def check_portable(archive: Path, version: str) -> None:
         working.mkdir()
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("LITSEARCH_", "OPENALEX_", "CROSSREF_", "PYTHON"))}
-        env.update(APPDATA=str(temporary / "appdata"), HOME=str(temporary / "home"),
-                   USERPROFILE=str(temporary / "home"),
-                   PATH=str(Path(os.environ["SystemRoot"]) / "System32"),
-                   PYTHONIOENCODING="cp936", PYTHONUTF8="0")
+        env.update(
+            APPDATA=str(temporary / "appdata"),
+            HOME=str(temporary / "home"),
+            USERPROFILE=str(temporary / "home"),
+            PATH=str(Path(os.environ["SystemRoot"]) / "System32") if target == "windows-x64" else "/usr/bin:/bin",
+            PYTHONIOENCODING="cp936",
+            PYTHONUTF8="0",
+        )
 
         def run(*arguments: str, code: int = 0) -> subprocess.CompletedProcess:
             result = subprocess.run([str(command), *arguments], cwd=working, env=env,
@@ -147,15 +232,14 @@ def check_portable(archive: Path, version: str) -> None:
         assert explanation["output"]["origin"] == str(config), explanation["output"]
         assert not (working / "检索结果").exists()
         check_ui(ui, working, env, version)
-    print("Extracted Windows x64 portable checks passed.", flush=True)
+    print(f"Extracted {target} portable checks passed.", flush=True)
 
 
-def build_release() -> None:
-    if (sys.platform != "win32" or struct.calcsize("P") != 8
-            or platform.machine().lower() not in {"amd64", "x86_64"}):
-        raise SystemExit("便携包必须使用 Windows x64 Python 构建。")
+def build_release(python_license: Path | None = None) -> None:
+    target = portable_target()
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("便携包使用 Python 3.12 构建；请通过 uv run --python 3.12 执行。")
+    license_path = resolve_python_license(python_license)
 
     version = source_version()
     distributions = [ROOT / "dist" / f"litsearch-{version}{suffix}"
@@ -182,7 +266,7 @@ def build_release() -> None:
             destination = bundle / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
-        shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", bundle / "PYTHON-LICENSE.txt")
+        shutil.copyfile(license_path, bundle / "PYTHON-LICENSE.txt")
         pyinstaller_license = next(
             path for path in importlib.metadata.files("pyinstaller")
             if str(path).endswith("/licenses/COPYING.txt")
@@ -191,11 +275,8 @@ def build_release() -> None:
 
         staging = temporary / "release"
         staging.mkdir()
-        archive = Path(shutil.make_archive(
-            str(staging / f"litsearch-{version}-windows-x64"), "zip",
-            root_dir=bundle.parent, base_dir=bundle.name,
-        ))
-        check_portable(archive, version)
+        archive = create_archive(bundle, staging, version, target)
+        check_portable(archive, version, target)
         for distribution in distributions:
             shutil.copyfile(distribution, staging / distribution.name)
 
@@ -213,7 +294,8 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     tag = commands.add_parser("check-tag", help="检查 tag 与源码版本一致，不构建产物")
     tag.add_argument("tag")
-    commands.add_parser("build", help="构建并验收 Windows x64 便携 ZIP 和 Release 附件")
+    build = commands.add_parser("build", help="构建并验收当前平台便携 ZIP 和 Release 附件")
+    build.add_argument("--python-license", type=Path, help="显式指定随包附入的 PYTHON-LICENSE.txt 源文件")
     args = parser.parse_args()
     if args.command == "check-tag":
         expected = f"v{source_version()}"
@@ -221,7 +303,7 @@ def main() -> None:
             parser.error(f"tag 必须为 {expected}，实际为 {args.tag!r}")
         print(f"Release tag verified: {expected}")
     else:
-        build_release()
+        build_release(args.python_license)
 
 
 if __name__ == "__main__":
