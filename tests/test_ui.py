@@ -1,7 +1,10 @@
 """回环 HTTP 端到端测试。所有外部来源均由主机路由替身应答。"""
 
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import tomllib
 from contextlib import contextmanager
@@ -274,3 +277,17 @@ def test_unrelated_port_fails_with_guidance(capsys):
         finally:
             other.shutdown()
             worker.join(2)
+
+
+def test_help_uses_utf8_under_legacy_stdio_encoding(tmp_path):
+    env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+    process = subprocess.run(
+        [sys.executable, "-m", "litsearch.ui", "--help"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+    )
+    assert process.returncode == 0, process.stderr
+    text = process.stdout.decode("utf-8")
+    assert "本地文献工作台入口" in text
+    assert "--no-browser" in text and "--no-auto-exit" in text

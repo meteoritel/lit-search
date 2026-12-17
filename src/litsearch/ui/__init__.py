@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 import webbrowser
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from .._stdio import force_utf8_stdio
 from ..config import load_config, user_config_path
 from .server import HOST, LocalServer
 
@@ -46,6 +46,7 @@ def _open(port: int, browser: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    force_utf8_stdio()
     parser = argparse.ArgumentParser(prog="litsearch-ui", description=__doc__)
     parser.add_argument("--port", type=int, help="监听端口，0 表示自动分配")
     parser.add_argument("--no-browser", action="store_true", help="不打开浏览器")
@@ -79,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         logging.exception("启动失败")
         message = f"{exc}\n日志位于 {log}"
-        if os.name == "nt" and sys.stderr is None:
+        if sys.platform == "win32" and sys.stderr is None:
             import ctypes
 
             ctypes.windll.user32.MessageBoxW(None, message, "litsearch", 0x10)

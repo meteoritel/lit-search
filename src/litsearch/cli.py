@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ._version import __version__
+from ._stdio import force_utf8_stdio as _force_utf8_stdio
 from .client import SearchClient
 from .config import (
     _absolute_path,
@@ -259,17 +260,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"litsearch {__version__}")
     return parser
-
-
-def _force_utf8_stdio() -> None:
-    """Windows 控制台默认 GBK，强制 UTF-8 输出，避免非 ASCII 字符报错。"""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            reconfigure = getattr(stream, "reconfigure", None)
-            if reconfigure is not None:
-                reconfigure(encoding="utf-8", errors="replace", newline="")
-        except (AttributeError, ValueError):
-            pass
 
 
 def _presets_overview(cfg: Config, cwd: Path) -> dict[str, Any]:

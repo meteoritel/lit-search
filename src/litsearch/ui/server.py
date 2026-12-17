@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,7 +64,7 @@ class LocalServer(ThreadingHTTPServer):
         super().__init__((HOST, self.workspace.config.ui_port), Handler)
 
     def server_bind(self) -> None:
-        if os.name == "nt":
+        if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
