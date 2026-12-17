@@ -37,6 +37,8 @@ litsearch-ui --port 18422 --no-browser --no-auto-exit
 
 结果默认按 `hybrid` 排序。修改排序、包含词、排除词、结果内查找和摘要 / A 桶开关都会在当前快照上重筛。修改来源、远端条件、检索词或概念组后，点击“检索”重新抓取。点击标题访问 DOI，点击摘要展开全文。任何有 DOI 且缺摘要的记录均可单条或勾选批量补齐。已查询但无可用摘要的条目标为“未查到”，后续从快照读取缓存。
 
+工作台在内存中保留当前快照最近一次筛选的完整有序结果。生效规则相同时，翻页、调整每页条数和导出筛选结果都复用这次排序。新检索成功、导入快照或补摘要生成派生快照后，工作台根据新内容重新筛选。
+
 ### 保存与交接
 
 - 复制全部 DOI 或下载 Markdown、CSV、schema v1 结果 JSON、DOI 列表，均覆盖当前筛选结果的全部页面。下载由浏览器保存。
@@ -169,7 +171,7 @@ CLI `--explain` 的 output.directory 为解析后的绝对默认输出目录，o
 
 `--limit` 控制每个来源/查询交给后续流程的候选窗口，`--max-results` 控制最终产出。各来源并发抓取，源内查询与分页按序执行。按来源声明顺序汇总合并，按需补摘要，再执行本地查找、摘要与 A 桶筛选、标题/摘要主题过滤、排序和截断。`--local-text`、`--has-abstract`、`--only-a` 同样适用于 `--from-json`。
 
-- **游标分页与扫描预算**：三源均使用游标分页。Crossref 与 Europe PMC 需要按 `--min-citations` 或 `--language` 在本地筛选时，扫描预算扩大为 `3 × limit`（保留至多 `limit` 条），并发出 `provider_warning`。`queries[]` 中的 `fetched_count`、`mapped_count`、`returned_count` 与 `stop_reason`（`limit` / `scan_budget` / `exhausted`）记录执行情况。Crossref `relevance` 抓取在所有分页明确使用 `score` 降序。
+- 各来源均使用**游标分页**。Crossref 与 Europe PMC 按 `--min-citations` 或 `--language` 在本地逐页筛选时，凑够 `limit` 条合格候选就停止翻页。候选不足时继续读取，直到远端结果耗尽或用完 `3 × limit` 条的**扫描预算**。`provider_warning` 中的筛除量只统计已读页面。`queries[]` 中的 `fetched_count`、`mapped_count`、`returned_count` 与 `stop_reason`（`limit` / `scan_budget` / `exhausted`）记录执行情况。Crossref `relevance` 抓取在所有分页明确使用 `score` 降序。
 - **抓取序 vs 展示序**：`--fetch-sort` 决定进入窗口的候选，`--sort` 只改窗口内结果的展示顺序。专题检索应保留默认 `relevance` 抓取，并显式指定 `--sort hybrid`；使用 `--fetch-sort citations` 或 `year` 仅适用于不依赖主题相关性、纯按被引或时间抓取的场景（Europe PMC 仅支持 `relevance` 抓取）。
 - **各来源查询语义差异**：
   - OpenAlex 支持英文双引号短语与大写 `AND`/`OR`/`NOT`，检索范围可涵盖全文与关键词。

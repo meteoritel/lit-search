@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import urllib.parse
 
 import pytest
 
 import litsearch
+import litsearch.providers as providers
 from litsearch.providers import PROVIDERS
 from conftest import SleepRecorder, load_fixture, make_http, make_plan
 
@@ -67,6 +69,67 @@ def test_crossref_uses_cursor_without_extra_requests():
     assert params_of(opener.urls[0])["cursor"] == ["*"]
     assert params_of(opener.urls[0])["rows"] == ["3"]
     assert [r.doi for r in result.records] == ["10.1000/aaa", "10.1000/ccc"]
+
+
+def filtered_pages(source, total):
+    citations = [0, 20, 10, 10, 30, 20, 21, 50, 50]
+    items = []
+    for rank, count in enumerate(citations, 1):
+        doi = f"10.1/{rank}"
+        if source == "crossref":
+            item = {"DOI": doi, "is-referenced-by-count": count,
+                    "language": "fr" if rank in (1, 5) else "EN-us"}
+            if rank != 1:
+                item["title"] = [f"Paper {rank}"]
+            items.append(item)
+        else:
+            items.append({"id": str(rank), "source": "MED", "doi": doi, "citedByCount": count,
+                          "language": "en-US" if rank in (1, 5) else "eng"})
+
+    for start in range(0, min(total, len(items)), 4):
+        batch = items[start:min(start + 4, total)]
+        cursor = f"after+{start + 4}"
+        if source == "crossref":
+            payload = {"message": {"total-results": total, "items": batch, "next-cursor": cursor}}
+        else:
+            payload = {"hitCount": total, "resultList": {"result": batch}, "nextCursorMark": cursor}
+        yield json.dumps(payload).encode()
+
+
+@pytest.mark.parametrize("source", ["crossref", "europepmc"])
+@pytest.mark.parametrize("minimum,total,expected_ranks,fetched,stop,below,wrong_language", [
+    (10, 50, [2, 3, 4], 4, "limit", 1, 0),
+    (20, 50, [2, 6, 7], 8, "limit", 3, 1),
+    (20, 6, [2, 6], 6, "exhausted", 3, 1),
+    (50, 50, [8, 9], 9, "scan_budget", 7, 0),
+])
+def test_filtered_pages_keep_remote_rank_and_stop_at_the_first_complete_window(
+    monkeypatch, source, minimum, total, expected_ranks, fetched, stop, below, wrong_language,
+):
+    monkeypatch.setattr(providers, "CROSSREF_PAGE_SIZE", 4)
+    monkeypatch.setattr(providers, "MAX_PER_PAGE", 4)
+    http, opener = make_http(list(filtered_pages(source, total)))
+    plan = make_plan(sources=[source], limit=3, min_citations=minimum, language="en", sort="rrf")
+    result = litsearch.SearchClient(litsearch.Config(), http).search(plan)
+    execution, = result.report.queries
+    cursor_key = "cursor" if source == "crossref" else "cursorMark"
+    assert [params_of(url)[cursor_key][0] for url in opener.urls] == [
+        "*", *(f"after+{start}" for start in range(4, fetched, 4))
+    ]
+    assert [r.doi for r in result.records] == [f"10.1/{rank}" for rank in expected_ranks]
+    assert [r.source_id for r in result.records] == [
+        f"10.1/{rank}" if source == "crossref" else f"MED:{rank}" for rank in expected_ranks
+    ]
+    assert [r.retrieval_hits[0]["rank"] for r in result.records] == expected_ranks
+    assert (execution.fetched_count, execution.mapped_count, execution.returned_count) == (
+        fetched, fetched, len(expected_ranks)
+    )
+    assert execution.stop_reason == stop
+    warnings = [d.message for d in result.report.diagnostics if d.code == "provider_warning"]
+    assert any("--min-citations" in w and f"剔除 {below} 条" in w for w in warnings)
+    assert any("--language" in w and f"剔除 {wrong_language} 条" in w for w in warnings)
+    if source == "crossref":
+        assert any("1 条含 DOI 的映射候选缺少标题" in w for w in warnings)
 
 
 # --------------------------------------------------------------------------- #

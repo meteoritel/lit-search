@@ -536,6 +536,48 @@ def _crossref_date(item: dict, diagnostics: list[Diagnostic]) -> tuple[int | Non
     return year, publication_date
 
 
+class _CandidateWindow:
+    """单条来源查询按远端顺序保留合格候选，统计覆盖整个已读页面。"""
+
+    def __init__(self, plan: QueryPlan, query: str, matches_language: Callable[[str | None], bool]):
+        self.plan = plan
+        self.query = query
+        self.matches_language = matches_language
+        self.budget = plan.limit * (3 if plan.min_citations or plan.language else 1)
+        self.records: list[Record] = []
+        self.mapped = 0
+        self.below_minimum = 0
+        self.language_mismatches = 0
+
+    def add(self, record: Record, rank: int) -> None:
+        self.mapped += 1
+        _add_retrieval_hit(record, self.query, rank)
+        if self.plan.min_citations and (record.citation_count or 0) < self.plan.min_citations:
+            self.below_minimum += 1
+        elif self.plan.language and not self.matches_language(record.language):
+            self.language_mismatches += 1
+        elif len(self.records) < self.plan.limit:
+            self.records.append(record)
+
+    def stop_reason(self, fetched: int, total: int, *, short_page: bool) -> str | None:
+        if short_page or fetched >= total:
+            return "exhausted"
+        if len(self.records) == self.plan.limit:
+            return "limit"
+        if fetched >= self.budget:
+            return "scan_budget" if self.budget > self.plan.limit else "limit"
+        return None
+
+    def warnings(self, provider: Provider) -> list[str]:
+        warnings = [d.message for d in provider.diagnostics(self.plan, self.query)]
+        if self.below_minimum:
+            warnings.append(
+                f"{provider.name}: --min-citations 为本地过滤（该源不支持按被引过滤），"
+                f"剔除 {self.below_minimum} 条；可提高 --limit 补充候选"
+            )
+        return warnings
+
+
 class CrossrefProvider(Provider):
     name = "crossref"
     env_key = "CROSSREF_API_KEY"
@@ -669,28 +711,24 @@ class CrossrefProvider(Provider):
         *,
         on_page: Callable[[int], None] | None = None,
     ) -> ProviderResult:
-        warnings: list[str] = []
+        wanted = (plan.language or "").strip().lower()
+        window = _CandidateWindow(
+            plan, query, lambda language: (language or "").lower().startswith(wanted)
+        )
         diagnostics: list[Diagnostic] = []
-        local_filter_needed = bool(plan.min_citations) or bool(plan.language)
-        overfetch = plan.limit * 3 if local_filter_needed else plan.limit
-        warnings.extend(d.message for d in self.diagnostics(plan, query))
-
-        records: list[Record] = []
+        missing_titles = 0
         total = 0
         cursor = "*"
         fetched = 0
-        stop = "exhausted"
-        while fetched < overfetch:
-            rows = min(CROSSREF_PAGE_SIZE, overfetch - fetched)
+        while True:
+            rows = min(CROSSREF_PAGE_SIZE, window.budget - fetched)
             url = self.build_url(query, plan, rows, cursor, cfg.mailto)
             payload = decode_json(request_with_backoff(http, url, policy), self.name)
             message, items = _response_page(payload, self.name)
             if total == 0:
                 total = message.get("total-results") or 0
-            if not items:
-                break
             fetched += len(items)
-            if on_page:
+            if on_page and items:
                 on_page(fetched)
             for index, item in enumerate(items, fetched - len(items) + 1):
                 raw_doi = item.get("DOI")
@@ -705,21 +743,20 @@ class CrossrefProvider(Provider):
                 for diagnostic in diagnostics[start:]:
                     diagnostic.query = query
                     diagnostic.message = f"crossref: {identity}: {diagnostic.message}"
-                if record is not None:
-                    _add_retrieval_hit(record, query, index)
-                    records.append(record)
-            if fetched >= total or len(items) < rows:
-                break
-            if fetched >= overfetch:
-                stop = "scan_budget" if local_filter_needed else "limit"
+                if record is None:
+                    continue
+                if not record.title:
+                    missing_titles += 1
+                window.add(record, index)
+
+            stop = window.stop_reason(fetched, total, short_page=len(items) < rows)
+            if stop is not None:
                 break
             next_cursor = message.get("next-cursor")
             if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
                 raise NetworkError("crossref: 分页响应缺少新的 next-cursor")
             cursor = next_cursor
 
-        mapped = len(records)
-        missing_titles = sum(not record.title for record in records)
         if missing_titles:
             diagnostics.append(
                 Diagnostic(
@@ -730,26 +767,13 @@ class CrossrefProvider(Provider):
                     "title",
                 )
             )
-        if plan.min_citations:
-            before = len(records)
-            records = [r for r in records if (r.citation_count or 0) >= plan.min_citations]
-            removed = before - len(records)
-            if removed:
-                warnings.append(
-                    f"crossref: --min-citations 为本地过滤（该源不支持按被引过滤），"
-                    f"剔除 {removed} 条；可提高 --limit 补充候选"
-                )
+        warnings = window.warnings(self)
         if plan.language:
-            wanted = plan.language.strip().lower()
-            before = len(records)
-            records = [r for r in records if (r.language or "").lower().startswith(wanted)]
-            removed = before - len(records)
             warnings.append(
-                f"crossref: --language 为本地过滤，剔除 {removed} 条"
+                f"crossref: --language 为本地过滤，剔除 {window.language_mismatches} 条"
                 "（该源 language 字段稀疏，召回不可靠；可提高 --limit 补充候选）"
             )
-        records = records[: plan.limit]
-        return ProviderResult(total, records, warnings, fetched, mapped, stop, diagnostics)
+        return ProviderResult(total, window.records, warnings, fetched, window.mapped, stop, diagnostics)
 
 
 def _epmc_integer(value: Any) -> int | None:
@@ -853,12 +877,11 @@ class EuropePMCProvider(Provider):
         *,
         on_page: Callable[[int], None] | None = None,
     ) -> ProviderResult:
-        budget = plan.limit * (3 if plan.min_citations or plan.language else 1)
-        fetched, total = 0, 0
-        records: list[Record] = []
-        cursor, stop = "*", "exhausted"
-        while fetched < budget:
-            size = min(MAX_PER_PAGE, budget - fetched)
+        window = _CandidateWindow(plan, query, lambda language: language == plan.language)
+        fetched = 0
+        cursor = "*"
+        while True:
+            size = min(MAX_PER_PAGE, window.budget - fetched)
             url = _epmc_url(self.compile_query(query, plan), {"cursorMark": cursor, "pageSize": str(size)})
             payload = decode_json(request_with_backoff(http, url, policy), self.name)
             items = _epmc_page(payload)
@@ -869,34 +892,22 @@ class EuropePMCProvider(Provider):
             for index, item in enumerate(items, fetched - len(items) + 1):
                 record = _map_record(self.map_item, item, self.name)
                 if record is not None:
-                    _add_retrieval_hit(record, query, index)
-                    records.append(record)
-            if not items or len(items) < size or fetched >= total:
-                break
-            if fetched >= budget:
-                stop = "scan_budget" if budget != plan.limit else "limit"
+                    window.add(record, index)
+
+            stop = window.stop_reason(fetched, total, short_page=len(items) < size)
+            if stop is not None:
                 break
             next_cursor = payload.get("nextCursorMark")
             if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
                 raise NetworkError("europepmc: 分页响应缺少新的 nextCursorMark")
             cursor = next_cursor
-        mapped = len(records)
-        warnings = [d.message for d in self.diagnostics(plan, query)]
-        if plan.min_citations:
-            before = len(records)
-            records = [r for r in records if (r.citation_count or 0) >= plan.min_citations]
-            removed = before - len(records)
-            if removed:
-                warnings.append(
-                    f"europepmc: --min-citations 为本地过滤（该源不支持按被引过滤），"
-                    f"剔除 {removed} 条；可提高 --limit 补充候选"
-                )
+
+        warnings = window.warnings(self)
         if plan.language:
-            before = len(records)
-            records = [r for r in records if r.language == plan.language]
-            removed = before - len(records)
-            warnings.append(f"europepmc: --language 为本地过滤，剔除 {removed} 条；可提高 --limit 补充候选")
-        return ProviderResult(total, records[: plan.limit], warnings, fetched, mapped, stop)
+            warnings.append(
+                f"europepmc: --language 为本地过滤，剔除 {window.language_mismatches} 条；可提高 --limit 补充候选"
+            )
+        return ProviderResult(total, window.records, warnings, fetched, window.mapped, stop)
 
 
 def _quote_query_term(term: str) -> str:

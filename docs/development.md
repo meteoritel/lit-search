@@ -27,7 +27,7 @@ SearchClient → providers → http
 
 `src/litsearch` 顶层维护公开 Python 导入契约，`__main__` 运行 CLI。基础类型在 `models` 中。`client` 按来源分配独立限速的传输对象，按计划顺序合并结果。`providers` 封装来源查询、分页和字段映射。`screening` 负责快照验证、重筛、复核证据、视图与报告。`render` 负责格式渲染和 CLI 文件输出。
 
-`ui` 从包内 `assets` 读取原生 HTML、CSS、ES Modules 和图标。`ui.server` 仅绑定回环地址，首页注入进程令牌，业务请求验证 Host、同源信息及令牌。`ui.workspace` 在锁内切换当前任务和快照，网络请求在锁外执行。`ui.views` 对完整候选分页，导出按同一筛选规则渲染浏览器附件。核心模块不依赖浏览器或终端入口。
+`ui` 从包内 `assets` 读取原生 HTML、CSS、ES Modules 和图标。`ui.server` 仅绑定回环地址，首页注入进程令牌，业务请求验证 Host、同源信息及令牌。`ui.workspace` 在锁内切换当前任务和 `ActiveSnapshot`，网络请求在锁外执行。每个 `ActiveSnapshot` 固定快照内容版本，用独立的锁保护最近一次按规范化规则计算的 `ScreeningResult`。`ui.views` 从有序候选中切取当前页，导出时按相同规则渲染完整结果。核心模块不依赖浏览器或终端入口。
 
 配置和检索意图共用校验规则。合并保留来源身份、逐查询排名与摘要来源；False 和 0 是有效值。主题过滤在合并和摘要补齐后执行；补摘要不增加检索投票，RRF 按独立来源与查询计票。契约见 [Python 文档](python.md)与 [CLI 文档](usage.md)。
 

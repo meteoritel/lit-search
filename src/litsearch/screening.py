@@ -551,7 +551,13 @@ def _usable_groups(groups: list[list[str]]) -> bool:
 def _screen_snapshot(
     snapshot: Snapshot, rules: ScreeningRules, content_version: str | None = None
 ) -> ScreeningResult:
-    rules, plan = _screening_plan(snapshot, rules)
+    normalized, plan = _screening_plan(snapshot, rules)
+    return _screen_candidates(snapshot, normalized, plan, content_version)
+
+
+def _screen_candidates(
+    snapshot: Snapshot, rules: ScreeningRules, plan: QueryPlan, content_version: str | None
+) -> ScreeningResult:
     ranks_available = bool(snapshot.records) and all(
         item.record.retrieval_hits for item in snapshot.records
     )
@@ -671,8 +677,12 @@ class ScreeningResult:
     review_candidates: list[Candidate]
 
     @property
+    def count(self) -> int:
+        return len(self.ranked) - self.truncated
+
+    @property
     def records(self) -> list[Candidate]:
-        return self.ranked[: len(self.ranked) - self.truncated]
+        return self.ranked[: self.count]
 
     def report(self) -> Report:
         snapshot = self.snapshot
@@ -775,7 +785,7 @@ class ScreeningResult:
             passed_facets=self.filter_stats.before,
             passed_exclude=self.filter_stats.passed_exclude,
             passed_require=self.filter_stats.after,
-            shown=len(self.ranked) - self.truncated,
+            shown=self.count,
             truncated=self.truncated,
         )
         stop = Counter(query.get("stop_reason") for query in queries)
@@ -878,7 +888,7 @@ class ScreeningResult:
         signature = self._cursor_signature("digest", bucket=bucket)
         index, offset = _page_position(signature, cursor)
         candidates = self.ranked if bucket is None else self._bucket_records(bucket)
-        size = len(candidates) - self.truncated if bucket is None else len(candidates)
+        size = self.count if bucket is None else len(candidates)
         if offset or (cursor is not None and index >= size):
             raise UsageError("Digest 续页位置超出结果范围")
         output: list[dict[str, Any]] = []

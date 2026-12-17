@@ -84,7 +84,7 @@ if page["next_cursor"]:
 - `ScreeningRules` 接收 `require`、`exclude`、`concepts`、`sort`、`max_results`、`work_types`、`journals` 和 `ancillary`。类型与期刊分面中，`@unknown` 选择缺失值，`@Unknown` 匹配同名元数据。默认使用保存的概念组，显式 `concepts=[]` 清空它们。排序回退到 require，其次从快照的原始检索词提取。旧结果支持保存的或显式指定的概念组，来源查询仅用于追溯。
 - `ScreeningRules` 和 `QueryPlan` 均接受 `local_text`、`has_abstract`、`only_a`，分别用于题录与摘要子串查找、摘要筛选和 A 桶筛选。这些条件与本地分面一起在主题过滤和排序前生效。`capture` 保留完整候选。
 - `result.report()` 按当前筛选结果构建 `Report`。`result.review(record)` 返回复核桶、原因列表和摘要状态。
-- `result.records` 提供当前排序及展示截断后的候选。`result.details(ids)` 可访问完整快照的指定 ID；对通过筛选的记录，展示截断前计算的排序分同样可用。也可直接调用 `snapshot.details(ids, rules=...)`。
+- `result.records` 提供当前排序及展示截断后的候选，`result.count` 给出其数量。`result.details(ids)` 可访问完整快照的指定 ID；对通过筛选的记录，展示截断前计算的排序分同样可用。也可直接调用 `snapshot.details(ids, rules=...)`。
 - `result.digest(bucket="B")` 读取通过分面和排除规则的 B 桶，A 和 C 桶采用相同入口。分页参数沿用普通 Digest，续页绑定桶。桶内排序基于通过分面和排除规则的整个集合，应用于 `require` 和 `max_results` 之前。
 - 三种视图返回可直接序列化的字典，`rules_version` 标识生效的筛选规则。Digest 与详情返回 `records` 及 `next_cursor`，续页绑定快照内容与当前规则。详情还绑定 ID 顺序。CLI 使用 `json.dumps(view, ensure_ascii=False, separators=(",", ":")) + "\n"` 输出以满足字节上限。摘要偏移为 Python 字符串索引，`matched_groups` 为从 1 开始的排序词组编号，最多显示前 64 项，`matched_group_count` 给出完整命中数。有效主题组缺失时，`concept_coverage` 为 `null`。[上限与统计口径](usage.md#保存候选与离线筛选)
 
@@ -154,6 +154,8 @@ assert result.records[0].doi == "10.1000/example"
 - stop_reason：limit、scan_budget 或 exhausted，分别表示候选上限、本地过滤扫描预算、远端分页结束。
 - filter_execution：请求条件在该来源的执行方式，包括 remote、local、unsupported、overridden。
 
+Crossref 和 Europe PMC 在每页映射后按最低被引数、语言的顺序筛选，保留远端顺序中的前 `limit` 条合格候选。遇到末页时记为 `exhausted`。仍有后续页时，候选已足量记为 `limit`，启用本地筛选且扫描满 `3 × limit` 条仍不足时记为 `scan_budget`。读取量、映射量和筛除诊断覆盖实际收到的完整页面。通过筛选但超出候选上限的记录不计入筛除量。
+
 `merge_stats.total_in` 是进入合并的候选量，与远端收到的 fetched_count 分别统计。主题过滤与 max_results 发生在这些逐查询统计之后。
 
 诊断包含 `code`、`message`、`source`、`query`、`field`（不适用的定位值为 `null`；`filter_override` 的 `field` 标明被覆盖的结构化字段名）。`code` 当前包括 `unsupported_filter`、`filter_override`、`provider_warning`、`fetch_window_limited`、`empty_results`、`results_truncated`、`missing_doi`、`abstract_not_found`、`enrichment_budget_limited`。程序应按 `code` 分支，`message` 仅用于展示。
@@ -184,7 +186,7 @@ Crossref 和 Europe PMC 的标题、摘要，以及补齐摘要，共用 HTML/JA
 | merge_reasons | doi、source_id、title 等实际合并依据 |
 | related_dois | 保守策略下同标题候选的其他 DOI，供人工判断关联 |
 | abstract_source | 当前摘要来自的来源；缺失或来源未知时为 null |
-| retrieval_hits | 命中列表，每项为 source、query、rank、score；rank 从 1 开始并跨页连续，score 为来源原始相关分或 null |
+| retrieval_hits | 命中列表，每项为 source、query、rank、score。rank 为从 1 开始的跨页远端原始名次，映射和来源本地筛选保留原始名次间隔。score 为来源原始相关分或 null |
 | ranking_score | rrf/bm25/hybrid 的最终排序分；citations/year/relevance 为 null |
 | ranking_evidence | rrf/bm25/hybrid 的 matched_groups、rrf、bm25、concept_coverage、abstract_missing、record_flags；citations/year/relevance 为空映射 |
 

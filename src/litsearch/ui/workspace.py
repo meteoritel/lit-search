@@ -23,7 +23,7 @@ from ..models import (
     UsageError,
 )
 from ..screening import Snapshot
-from .views import View, default_sort, defaults, form_values, snapshot_info
+from .views import ActiveSnapshot, View, defaults, form_values
 
 GRACE = 15
 HEARTBEAT_TIMEOUT = 300
@@ -57,7 +57,7 @@ class Workspace:
         self.http = http
         self.lock = Lock()
         self.job: Job | None = None
-        self.snapshot: Snapshot | None = None
+        self.active: ActiveSnapshot | None = None
         self.enriching: Event | None = None
         self.clock = clock
         self.clients: dict[str, float] = {}
@@ -94,7 +94,7 @@ class Workspace:
                 "config": self._settings(),
                 "sources": sources,
                 "presets": presets,
-                "snapshot": snapshot_info(self.snapshot) if self.snapshot else None,
+                "snapshot": self.active.info() if self.active else None,
                 "job_id": self.job.job_id if self.job and self.job.status == "running" else None,
             }
 
@@ -160,8 +160,8 @@ class Workspace:
 
         try:
             client = SearchClient(config, self.http, cancel_event=job.stop, on_progress=progress)
-            snapshot = client.capture(plan)
-            result = view.display(snapshot)
+            active = ActiveSnapshot(client.capture(plan))
+            result = view.display(active)
         except SearchCancelled:
             status, error = "cancelled", None
         except LitsearchError as exc:
@@ -178,7 +178,7 @@ class Workspace:
             if job is not self.job or job.status != "running":
                 return
             if status == "completed":
-                self.snapshot = snapshot
+                self.active = active
                 job.result = result
             job.status, job.error = status, error
             self._update_idle()
@@ -200,43 +200,45 @@ class Workspace:
                 "result": job.result,
             }
 
-    def current(self, snapshot_id: str | None) -> Snapshot:
+    def current(self, snapshot_id: str | None) -> ActiveSnapshot:
         with self.lock:
-            snapshot = self.snapshot
-            if snapshot is None:
+            active = self.active
+            if active is None:
                 raise Conflict("请先检索或导入快照")
-            if snapshot_id is not None and snapshot.snapshot_id != snapshot_id:
+            if snapshot_id is not None and active.snapshot.snapshot_id != snapshot_id:
                 raise Conflict("当前快照已更换，请刷新页面")
-            return snapshot
+            return active
 
     def load(self, snapshot: Snapshot) -> dict:
-        view = View(ScreeningRules(sort=default_sort(snapshot)))
-        result = view.display(snapshot)
+        active = ActiveSnapshot(snapshot)
+        view = View(ScreeningRules(sort=active.default_sort))
+        result = view.display(active)
         with self.lock:
             self._cancel()
             self.job = None
-            self.snapshot = snapshot
+            self.active = active
             self._update_idle()
         return result
 
-    def enrich(self, snapshot: Snapshot, ids: list[str], view: View) -> dict:
+    def enrich(self, active: ActiveSnapshot, ids: list[str], view: View) -> dict:
         with self.lock:
             if (
                 self.enriching
                 or (self.job and self.job.status == "running")
-                or self.snapshot is not snapshot
+                or self.active is not active
             ):
                 raise Conflict("快照正在更新，请稍后重试")
             self.enriching = stop = Event()
             self._update_idle()
         try:
             client = SearchClient(self.config, self.http, cancel_event=stop)
-            derived = client.enrich_snapshot(snapshot, ids, rules=view.rules, only_bucket_b=False)
+            snapshot = client.enrich_snapshot(active.snapshot, ids, rules=view.rules, only_bucket_b=False)
+            derived = ActiveSnapshot(snapshot)
             result = view.display(derived)
             with self.lock:
                 if stop.is_set():
                     raise Conflict("快照已更换，补摘要已取消")
-                self.snapshot = derived
+                self.active = derived
                 self.job = None
             return result
         finally:

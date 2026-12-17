@@ -22,7 +22,7 @@ from ..client import SearchClient
 from ..http import Http, _reject_json_constant, _validate_json_unicode
 from ..models import ConfigError, NetworkError, SearchCancelled, UsageError
 from ..screening import Snapshot
-from .views import DOWNLOADS, View, default_sort, search_plan
+from .views import DOWNLOADS, View, search_plan
 from .workspace import Conflict, Workspace
 
 HOST = "127.0.0.1"
@@ -209,17 +209,17 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/snapshot/import":
             self._json(workspace.load(Snapshot.from_dict(body)))
         elif path in ("/api/screen", "/api/enrich", "/api/export"):
-            snapshot = workspace.current(body.get("snapshot_id"))
-            view = View.parse(body, sort=default_sort(snapshot))
+            active = workspace.current(body.get("snapshot_id"))
+            view = View.parse(body, sort=active.default_sort)
             if path == "/api/screen":
-                self._json(view.display(snapshot))
+                self._json(view.display(active))
             elif path == "/api/enrich":
-                self._json(workspace.enrich(snapshot, body.get("ids", []), view))
+                self._json(workspace.enrich(active, body.get("ids", []), view))
             else:
                 fmt = body.get("format")
                 if not isinstance(fmt, str) or fmt not in DOWNLOADS:
                     raise UsageError("不支持的下载格式")
                 name, mime = DOWNLOADS[fmt]
-                self._send(view.download(snapshot, fmt), mime, filename=name)
+                self._send(view.download(active, fmt), mime, filename=name)
         else:
             self._json({"error": "地址不存在"}, 404)

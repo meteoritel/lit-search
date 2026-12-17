@@ -11,16 +11,19 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Event, Thread
+from unittest.mock import Mock
 
 import pytest
-from conftest import RouterOpener, epmc_body
+from conftest import RouterOpener, epmc_body, make_http, make_record
 
-from litsearch import Http, ScreeningRules, Snapshot
+import litsearch.screening as screening
+from litsearch import Candidate, Http, QueryPlan, ScreeningRules, Snapshot, UsageError
 from litsearch.config import user_config_path
 from litsearch.models import MergeStats
 from litsearch.ui import existing_instance, main
 from litsearch.ui.server import IMPORT_LIMIT, LocalServer
-from litsearch.ui.views import command
+from litsearch.ui.views import View, command
+from litsearch.ui.workspace import Workspace
 
 
 class Browser:
@@ -218,6 +221,72 @@ def test_capture_screen_enrich_and_download_roundtrip(tmp_path):
         )
         assert len(router.urls) == 3 and not router.remaining
         assert not list(tmp_path.iterdir())
+
+
+def test_workspace_reuses_ranking_by_effective_rules_and_snapshot_version(tmp_path, monkeypatch):
+    def candidate(rank, title, citations, abstract=None):
+        record = make_record(
+            doi=f"10.1/{rank}", title=title, citation_count=citations, abstract=abstract,
+            retrieval_hits=[{"source": "openalex", "query": "marine", "rank": rank, "score": None}],
+        )
+        return Candidate(f"r{rank}", record)
+
+    snapshot = Snapshot(
+        records=[
+            candidate(1, "Marine survey", 10, "Marine evidence"),
+            candidate(2, "Marine survey", 20),
+            candidate(3, "Supplementary material for Marine observations", 1),
+        ],
+        snapshot_id="a" * 32,
+        plan=QueryPlan(["marine"], ["openalex"], concepts=[["marine"]]),
+        queries=[], merge_stats=MergeStats(total_in=3, total_out=3), diagnostics=[],
+    )
+    http, opener = make_http([epmc_body([{"doi": "10.1/2", "abstractText": "Marine samples"}])])
+    workspace = Workspace(tmp_path, {"HOME": str(tmp_path), "APPDATA": str(tmp_path)}, None, http)
+    rank = Mock(wraps=screening._rank_and_limit)
+    version = Mock(wraps=Snapshot.content_version.fget)
+    monkeypatch.setattr(screening, "_rank_and_limit", rank)
+    monkeypatch.setattr(Snapshot, "content_version", property(version))
+
+    workspace.load(snapshot)
+    parent = workspace.current(snapshot.snapshot_id)
+    rules = ScreeningRules(sort="hybrid")
+    first = View(rules, page_size=1).display(parent)
+    second = View(rules, page=2, page_size=1).display(parent)
+    last = View(rules, page=2, page_size=2).display(parent)
+    assert [(p["records"][0]["doi"], p["records"][0]["bucket"]) for p in (first, second, last)] == [
+        ("10.1/1", "A"), ("10.1/2", "B"), ("10.1/3", "C"),
+    ]
+    assert View(rules, page_size=1).download(parent, "doi").decode().splitlines() == [
+        "10.1/1", "10.1/2", "10.1/3",
+    ]
+    equivalent = ScreeningRules(sort="hybrid", concepts=[[" marine ", "marine"]])
+    initial = parent.screen(equivalent).digest(page_size=1)
+    assert rank.call_count == version.call_count == 1
+    continued = parent.screen(rules).digest(page_size=1, cursor=initial["next_cursor"])
+    assert continued["records"][0]["rec_id"] == "r2"
+
+    narrowed = ScreeningRules(sort="citations", require=[["survey"]])
+    selected = parent.screen(narrowed)
+    before = selected.digest(page_size=1)
+    assert before["content_version"] == initial["content_version"]
+    assert before["rules_version"] != initial["rules_version"]
+    assert [item.record.doi for item in selected.records] == ["10.1/2", "10.1/1"]
+    assert rank.call_count == 2 and version.call_count == 1
+
+    enriched = workspace.enrich(parent, ["r2"], View(narrowed))
+    child = workspace.current(enriched["snapshot"]["snapshot_id"])
+    updated = child.screen(narrowed)
+    assert rank.call_count == 3 and version.call_count == 2
+    assert updated.snapshot.parent_snapshot_id == snapshot.snapshot_id
+    assert updated.content_version != before["content_version"]
+    assert updated.rules_version == before["rules_version"]
+    assert [(r["doi"], r["bucket"]) for r in enriched["records"]] == [("10.1/2", "A"), ("10.1/1", "A")]
+    assert [r["rec_id"] for r in selected.digest(bucket="B")["records"]] == ["r2"]
+    assert [r["rec_id"] for r in updated.digest(bucket="C")["records"]] == ["r3"]
+    with pytest.raises(UsageError, match="cursor"):
+        updated.digest(page_size=1, cursor=before["next_cursor"])
+    assert not opener.remaining
 
 
 def test_cancel_and_replace_running_job_then_fail_cleanly(tmp_path):

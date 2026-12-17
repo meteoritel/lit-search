@@ -8,12 +8,13 @@ import re
 import shlex
 import sys
 from dataclasses import asdict, dataclass, replace
+from threading import Lock
 from typing import Any
 
 from ..config import preset_plan, validate_plan
 from ..models import Config, QueryPlan, ScreeningRules, UsageError
 from ..render import render_text
-from ..screening import Snapshot
+from ..screening import ScreeningResult, Snapshot, _screen_candidates, _screening_plan
 
 FORM_FIELDS = ("queries", "sources", "year", "limit", "oa_only", "concepts", "sort", "require", "exclude")
 VIEW_FIELDS = ("local_text", "has_abstract", "only_a")
@@ -47,17 +48,31 @@ def search_plan(body: dict, config: Config) -> QueryPlan:
     return validate_plan(replace(base, **options, max_results=None, enrich_abstracts=0))
 
 
-def default_sort(snapshot: Snapshot) -> str:
-    return "hybrid" if all(item.record.retrieval_hits for item in snapshot.records) else "bm25"
+class ActiveSnapshot:
+    """工作台以替换方式发布快照，每个内容版本只保留最近一组规则的筛选结果。"""
 
+    def __init__(self, snapshot: Snapshot):
+        self.snapshot = snapshot
+        self.content_version = snapshot.content_version
+        has_ranks = all(item.record.retrieval_hits for item in snapshot.records)
+        self.default_sort = "hybrid" if has_ranks else "bm25"
+        self._result: ScreeningResult | None = None
+        self._lock = Lock()
 
-def snapshot_info(snapshot: Snapshot) -> dict:
-    return {
-        "snapshot_id": snapshot.snapshot_id,
-        "count": len(snapshot.records),
-        "plan": form_values(snapshot.plan) if snapshot.plan else None,
-        "default_sort": default_sort(snapshot),
-    }
+    def screen(self, rules: ScreeningRules) -> ScreeningResult:
+        normalized, plan = _screening_plan(self.snapshot, rules)
+        with self._lock:
+            if self._result is None or self._result.rules != normalized:
+                self._result = _screen_candidates(self.snapshot, normalized, plan, self.content_version)
+            return self._result
+
+    def info(self) -> dict:
+        return {
+            "snapshot_id": self.snapshot.snapshot_id,
+            "count": len(self.snapshot.records),
+            "plan": form_values(self.snapshot.plan) if self.snapshot.plan else None,
+            "default_sort": self.default_sort,
+        }
 
 
 @dataclass(frozen=True)
@@ -81,14 +96,16 @@ class View:
         )
         return cls(rules, page, size)
 
-    def display(self, snapshot: Snapshot) -> dict:
-        result = snapshot.screen(self.rules)
-        count = len(result.records)
+    def display(self, active: ActiveSnapshot) -> dict:
+        result = active.screen(self.rules)
+        snapshot = active.snapshot
+        count = result.count
         pages = max(1, (count + self.page_size - 1) // self.page_size)
         page = min(pages, self.page)
         start = (page - 1) * self.page_size
+        end = min(count, start + self.page_size)
         records = []
-        for item in result.records[start : start + self.page_size]:
+        for item in result.ranked[start:end]:
             bucket, reasons, status = result.review(item.record)
             records.append(
                 {
@@ -101,7 +118,7 @@ class View:
                 }
             )
         return {
-            "snapshot": snapshot_info(snapshot),
+            "snapshot": active.info(),
             "records": records,
             "page": page,
             "pages": pages,
@@ -113,10 +130,10 @@ class View:
             "cli": command(snapshot, result.rules),
         }
 
-    def download(self, snapshot: Snapshot, fmt: str) -> bytes:
+    def download(self, active: ActiveSnapshot, fmt: str) -> bytes:
         if fmt == "snapshot":
-            return json.dumps(snapshot.to_dict(), ensure_ascii=False, allow_nan=False).encode()
-        result = snapshot.screen(self.rules)
+            return json.dumps(active.snapshot.to_dict(), ensure_ascii=False, allow_nan=False).encode()
+        result = active.screen(self.rules)
         records = [item.record for item in result.records]
         return render_text(fmt, result.report(), records).encode()
 
