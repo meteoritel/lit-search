@@ -57,11 +57,11 @@ uv run --locked --python 3.12 --extra dev --group release python scripts/check.p
 uv run --locked --python 3.12 --extra dev --group release python scripts/release.py build
 ```
 
-`scripts/release.py` 复用源码版本，检查 wheel 与当前源码一致，在临时目录构建便携包，附入 README、项目及 Python/PyInstaller 许可证、`.env.example` 和 CLI/Python 文档。若当前 Python 安装目录不包含 `LICENSE.txt`（例如 macOS 上 `uv` 管理的独立 Python 构建），可通过 `--python-license <路径>` 显式指定与当前 Python 版本对应的 `LICENSE`。构建过程只复制明确列出的用户资料，不读取本机凭据文件。
+`scripts/release.py` 复用源码版本，检查 wheel 与当前源码一致，在临时目录构建便携包，从 `docs/portable/` 附入便携版专属的 `README.md`、`AGENTS.md` 与自包含 `skills/litsearch-cli/`，并从仓库附入项目及 Python/PyInstaller 许可证、`.env.example`、`docs/usage.md` 和 `docs/python.md`（不直接复制仓库根目录的 `README.md`）。若当前 Python 安装目录不包含 `LICENSE.txt`（例如 macOS 上 `uv` 管理的独立 Python 构建），可通过 `--python-license <路径>` 显式指定与当前 Python 版本对应的 `LICENSE`。构建过程只复制明确列出的用户资料，不读取本机凭据文件。
 
 Windows 便携包使用标准 ZIP 归档并校验 PE 子系统与 `python312.dll`；macOS arm64 便携包使用 `ditto` 归档以保留符号链接、可执行权限与签名，并校验 `arm64` Mach-O 架构、共享运行时及 `codesign --verify --strict`。
 
-验收从 ZIP 解压产物（macOS 使用 `ditto -x -k`），在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现。图形入口以 `--port <空闲端口> --no-browser` 启动，验证健康响应、首页令牌、静态资源、初始化与显式退出。wheel 和便携包同时检查凭据文件及外链资源。所有检查通过后才替换 `dist/release/` 中的发布附件：
+验收从 ZIP 解压产物（macOS 使用 `ditto -x -k`），在带中文和空格的路径、独立调用目录、隔离配置以及不含 Python 的 PATH 中执行，覆盖版本、帮助、UTF-8 输出、错误退出码、`--explain` 和当前目录 TOML 发现；同时核对便携版 `README.md` 不含仓库安装/开发噪声、`skills/litsearch-cli/SKILL.md` 的 frontmatter 以及便携文档与 Skill 的相对链接完整性。图形入口以 `--port <空闲端口> --no-browser` 启动，验证健康响应、首页令牌、静态资源、初始化与显式退出。wheel 和便携包同时检查凭据文件及外链资源。所有检查通过后才替换 `dist/release/` 中的发布附件：
 
 - `litsearch-<版本>-windows-x64.zip`：完整的 `litsearch/` 目录，包含 `litsearch-ui.exe`、`litsearch.exe`、`_internal/` 和随附资料。
 - `litsearch-<版本>-macos-arm64.zip`：完整的 `litsearch/` 目录，包含 `litsearch-ui`、`litsearch`、`_internal/` 和随附资料。
@@ -88,6 +88,7 @@ git push origin v0.5.0
 
 - README 提供安装与最短调用路径。
 - usage.md 维护工作台、CLI、配置、筛选、排序和输出规则；python.md 维护 Python 接口与结果契约。
+- `docs/portable/` 维护便携包专属的 `README.md`、`AGENTS.md` 与自包含 `skills/litsearch-cli/`；修改离线筛选或判读交付规则时，同步更新 `.agents/skills/litsearch-workflow/` 与 `docs/portable/skills/litsearch-cli/`。
 - docs/agents 维护 Agent 工作流约定，AGENTS.md 提供规则入口。
 - 临时实施计划放入 docs/plans；完成验收后移至受 Git 忽略的 `.local/archive/`，按日期与主题归档。
 - 停用的研究报告和评测资料保存在 `.local/archive/`。正式文档和代码注释只描述当前已确认行为。

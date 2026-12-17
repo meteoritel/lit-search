@@ -57,7 +57,7 @@ litsearch-ui --port 18422 --no-browser --no-auto-exit
 4. 当前目录的 `litsearch.toml`。
 5. 当前目录的 `.env`，仅作为扁平键回退。
 
-`LITSEARCH_CONFIG` 是额外的高优先级配置层。显式路径不存在时退出码为 3。用户级配置位置见 [README](../README.md)。同名预设整体取高优先级版本，不同名预设叠加。
+`LITSEARCH_CONFIG` 是额外的高优先级配置层。显式路径不存在时退出码为 3。用户级配置位置为 Windows `%APPDATA%/litsearch/config.toml`、macOS / Linux `~/.config/litsearch/config.toml`。同名预设整体取高优先级版本，不同名预设叠加。
 
 支持的环境变量：
 

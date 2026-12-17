@@ -31,7 +31,7 @@ Windows x64 与 macOS arm64 便携版自带 Python；安装 wheel 或直接运�
 .\litsearch.exe --from-json candidates.json --view digest
 ~~~
 
-可把 `candidates.json` 拖进工作台。CLI 从调用目录发现项目配置，图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`。如使用这些文件，升级时一并复制。详见[工作台与配置](docs/usage.md#本地文献工作台)。
+可把 `candidates.json` 拖进工作台。解压目录内包含面向 AI Agent 的 `AGENTS.md` 与自包含 `skills/litsearch-cli/`。CLI 从调用目录发现项目配置，图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`。如使用这些文件，升级时一并复制。详见[工作台与配置](docs/usage.md#本地文献工作台)。
 
 ### macOS arm64 便携版（Apple Silicon）
 
@@ -43,7 +43,7 @@ Windows x64 与 macOS arm64 便携版自带 Python；安装 wheel 或直接运�
 xattr -cr /path/to/litsearch
 ~~~
 
-在便携目录打开终端，运行 `./litsearch-ui`（或双击该程序）即可打开 [本地工作台](http://127.0.0.1:18421/)，无需安装 Python；CLI 用法与下文相同，将 `litsearch` 替换为 `./litsearch`。图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`，CLI 从调用目录发现项目配置。
+在便携目录打开终端，运行 `./litsearch-ui`（或双击该程序）即可打开 [本地工作台](http://127.0.0.1:18421/)，无需安装 Python；CLI 用法与下文相同，将 `litsearch` 替换为 `./litsearch`，解压目录内同样包含面向 Agent 的 `AGENTS.md` 与 `skills/litsearch-cli/`。图形便携入口从程序所在目录读取 `litsearch.toml` 与 `.env`，CLI 从调用目录发现项目配置。
 
 ### 用 wheel 安装工作台和 CLI
 

@@ -21,6 +21,14 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PORTABLE_DOCS = ROOT / "docs/portable"
+PORTABLE_ROOT_FILES = ("README.md", "AGENTS.md")
+PORTABLE_SKILL_FILES = (
+    "skills/litsearch-cli/SKILL.md",
+    "skills/litsearch-cli/references/screening.md",
+    "skills/litsearch-cli/references/review.md",
+)
+REPO_BUNDLE_FILES = ("LICENSE", ".env.example", "docs/usage.md", "docs/python.md")
 
 
 def source_version() -> str:
@@ -180,6 +188,41 @@ def check_bundle_binaries(root: Path, target: str) -> tuple[Path, Path]:
     return command, ui
 
 
+def check_portable_docs(root: Path) -> None:
+    expected = (
+        "PYTHON-LICENSE.txt",
+        "PYINSTALLER-LICENSE.txt",
+        *REPO_BUNDLE_FILES,
+        *PORTABLE_ROOT_FILES,
+        *PORTABLE_SKILL_FILES,
+    )
+    for relative in expected:
+        assert (root / relative).is_file(), relative
+    readme_text = (root / "README.md").read_text(encoding="utf-8")
+    for noise in ("uv tool install", "git clone", "scripts/check.py", "from litsearch import"):
+        assert noise not in readme_text, f"便携版 README 包含仓库噪声：{noise}"
+    skill_text = (root / "skills/litsearch-cli/SKILL.md").read_text(encoding="utf-8")
+    frontmatter = re.match(r"\A---\r?\n(.*?)\r?\n---\r?\n", skill_text, re.S)
+    assert frontmatter, "SKILL.md 缺少 YAML frontmatter"
+    header = frontmatter.group(1)
+    assert re.search(r"^name:\s*litsearch-cli\s*$", header, re.M)
+    assert re.search(r"^description:\s*\S", header, re.M)
+    assert "disable-model-invocation" not in header
+
+    skill_root = (root / "skills/litsearch-cli").resolve()
+    bundle_root = root.resolve()
+    for relative in (*PORTABLE_ROOT_FILES, *PORTABLE_SKILL_FILES):
+        doc = root / relative
+        boundary = skill_root if relative in PORTABLE_SKILL_FILES else bundle_root
+        for raw_link in re.findall(r"\[[^\]]+\]\(([^)]+)\)", doc.read_text(encoding="utf-8")):
+            if raw_link.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            target_part = raw_link.split("#", 1)[0]
+            target = (doc.parent / target_part).resolve()
+            assert target.is_relative_to(boundary), (relative, raw_link)
+            assert target.is_file(), (relative, raw_link)
+
+
 def check_portable(archive: Path, version: str, target: str) -> None:
     with tempfile.TemporaryDirectory(prefix="litsearch-portable-check-") as directory:
         temporary = Path(directory).resolve()
@@ -189,9 +232,7 @@ def check_portable(archive: Path, version: str, target: str) -> None:
         command, ui = check_bundle_binaries(root, target)
         assets = root / "_internal/litsearch/ui/assets"
         check_assets({path.name: path.read_bytes() for path in assets.iterdir()})
-        for relative in ("LICENSE", "PYTHON-LICENSE.txt", "PYINSTALLER-LICENSE.txt", "README.md",
-                         ".env.example", "docs/usage.md", "docs/python.md"):
-            assert (root / relative).is_file(), relative
+        check_portable_docs(root)
         assert not (root / ".env").exists()
 
         working = temporary / "工作 目录"
@@ -262,10 +303,14 @@ def build_release(python_license: Path | None = None) -> None:
             str(ROOT / "scripts/portable.spec"),
         ], cwd=ROOT, check=True)
         bundle = temporary / "dist/litsearch"
-        for relative in ("README.md", "LICENSE", ".env.example", "docs/usage.md", "docs/python.md"):
+        for relative in REPO_BUNDLE_FILES:
             destination = bundle / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
+        for relative in (*PORTABLE_ROOT_FILES, *PORTABLE_SKILL_FILES):
+            destination = bundle / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(PORTABLE_DOCS / relative, destination)
         shutil.copyfile(license_path, bundle / "PYTHON-LICENSE.txt")
         pyinstaller_license = next(
             path for path in importlib.metadata.files("pyinstaller")

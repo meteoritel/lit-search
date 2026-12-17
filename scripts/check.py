@@ -45,7 +45,10 @@ def check_distribution() -> None:
         for relative in ("tests/conftest.py", "tests/fixtures/openalex_page1.json",
                          "tests/fixtures/retrieval_replay.json", "tests/fixtures/retrieval_gold.json",
                          "scripts/check.py", "scripts/release.py", "scripts/portable.spec", "src/litsearch/ui/assets/index.html", "docs/python.md",
-                         "docs/usage.md", "uv.lock"):
+                         "docs/usage.md", "docs/portable/README.md", "docs/portable/AGENTS.md",
+                         "docs/portable/skills/litsearch-cli/SKILL.md",
+                         "docs/portable/skills/litsearch-cli/references/screening.md",
+                         "docs/portable/skills/litsearch-cli/references/review.md", "uv.lock"):
             assert f"litsearch-{version}/{relative}" in names, relative
         assert not any(name.startswith((f"litsearch-{version}/docs/archive/",
                                         f"litsearch-{version}/docs/plans/",
